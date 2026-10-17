@@ -550,7 +550,7 @@ fn auth_debug(msg: &str) {
         let tmp = std::env::var("TEMP")
             .or_else(|_| std::env::var("TMP"))
             .unwrap_or_else(|_| ".".to_string());
-        let path = format!("{}\\psmux_auth_debug.log", tmp);
+        let path = crate::paths::join_parts(&[&tmp, "psmux_auth_debug.log"]);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -3454,6 +3454,16 @@ match cmd {
                 if !persistent {
                     report_failed_input(tx, &mut write_stream, "send-paste");
                 }
+            }
+        }
+    }
+    "feed-pane" => {
+        // Bytes become pane OUTPUT — the parser the client's screen is
+        // drawn from — not child input (tenax #2710). Carried by
+        // TargetedSender like every request on this connection.
+        if let Some(encoded) = args.get(0) {
+            if let Some(decoded) = base64_decode(encoded) {
+                let _ = tx.send(CtrlReq::FeedPaneOutput(decoded.into_bytes()));
             }
         }
     }
