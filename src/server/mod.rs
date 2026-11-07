@@ -4532,6 +4532,10 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::SendBytes(bytes) => {
                     send_bytes_to_active(&mut app, &bytes)?;
                 }
+
+                CtrlReq::InputResult(reply) => {
+                    crate::input::queue_input_result(&mut app, reply);
+                }
                 CtrlReq::SendKeys(keys, literal) => {
                     // #828: tmux's send-keys hands its keys to the target
                     // pane (`window_pane_key`, window.c), and a popup, menu
