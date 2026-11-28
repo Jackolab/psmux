@@ -8555,8 +8555,17 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::ControlDeregister { client_id } => {
                     app.control_clients.remove(&client_id);
                     // Idempotent reap keeps the counter in lock-step with the
-                    // registry even if a control client is deregistered twice.
-                    app.reap_client(client_id);
+                    // registry even if a control client is deregistered twice;
+                    // only a real reap tells the other clients and runs the hook,
+                    // under the name the client was listed by.
+                    let name = app.client_registry.get(&client_id).map(|ci| ci.tty_name.clone())
+                        .unwrap_or_else(|| crate::types::client_tty_name(client_id, None));
+                    if app.reap_client(client_id) {
+                        control::emit_notification(&app, crate::types::ControlNotification::ClientDetached {
+                            client: name,
+                        });
+                        hook_event = Some("client-detached");
+                    }
                     if crate::resize_window::refresh_dynamic_window_sizes(&mut app) {
                         resize_all_panes(&mut app);
                         state_dirty = true;
