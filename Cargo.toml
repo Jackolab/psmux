@@ -117,7 +117,7 @@ ratatui = "0.30.2"
 crossterm = "0.29.0"
 portable-pty = { version = "0.9.8", path = "crates/portable-pty-psmux", package = "portable-pty-psmux" }
 which = "8.0.6"
-chrono = "0.4.45"
+chrono = { package = "sad-chrono", version = "0.4.48" }
 vt100 = { version = "0.16.13", path = "crates/vt100-psmux", package = "vt100-psmux" }
 unicode-width = "0.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
