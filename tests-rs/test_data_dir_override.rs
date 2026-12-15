@@ -85,6 +85,7 @@ fn data_dir_env_reroutes_every_derived_path() {
         spawnlock_file("sess"),
         sep_join(abs_root(), "sess.spawnlock")
     );
+    assert_eq!(held_file("sess"), sep_join(abs_root(), "sess.held"));
     assert_eq!(
         port_file_opt("sess"),
         Some(sep_join(abs_root(), "sess.port"))

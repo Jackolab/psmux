@@ -247,7 +247,7 @@ pub fn host_colors_file() -> String {
 /// unclaimed with `exit-empty` off, which is exactly that state, and routing
 /// then treats it as the namespace's live, empty server.
 pub fn held_file(session: impl AsRef<str>) -> String {
-    format!("{}\\{}.held", psmux_dir(), session.as_ref())
+    sep_join(&psmux_dir(), &format!("{}.held", session.as_ref()))
 }
 
 /// Path to a session's `.spawnlock` file (the warm-pool spawn lock).
