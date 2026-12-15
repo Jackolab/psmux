@@ -4713,7 +4713,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     send_bytes_to_active(&mut app, &bytes)?;
                 }
 
-                CtrlReq::InputResult(reply) => answer_input_result(&mut app, reply, false),
+                CtrlReq::InputResult(reply) => answer_input_result(&mut app, reply, names_pane),
                 CtrlReq::FeedPaneOutput(bytes) => {
                     feed_output_to_active(&mut app, &bytes)?;
                 }
