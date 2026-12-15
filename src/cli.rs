@@ -1125,6 +1125,7 @@ pub fn command_list_runs_alone(command: &str) -> bool {
 /// Reading too much is harmless: the caller only uses these to decide that a
 /// command must be routed on its own.
 pub fn command_list_target_values(command: &[String]) -> Vec<String> {
+    let name = command.first().map(String::as_str).unwrap_or("");
     let mut values = Vec::new();
     let mut i = 1;
     while i < command.len() {
@@ -1133,16 +1134,25 @@ pub fn command_list_target_values(command: &[String]) -> Vec<String> {
             break;
         }
         if let Some(letters) = arg.strip_prefix('-') {
-            if let Some(at) = letters.find(|c| c == 't' || c == 's') {
-                let rest = &letters[at + 1..];
-                if rest.is_empty() {
-                    if let Some(value) = command.get(i + 1) {
-                        values.push(value.clone());
-                    }
-                    i += 1;
-                } else {
-                    values.push(rest.to_string());
+            // getopt: each letter of the cluster in turn; the first one that
+            // takes a value (per the command's template) takes the rest of
+            // the cluster, or the next argument. `show-options -sv` has no
+            // value at all: its -s is the server flag.
+            for (at, flag) in letters.char_indices() {
+                if !flag_takes_value(name, flag) {
+                    continue;
                 }
+                let rest = &letters[at + flag.len_utf8()..];
+                let value = if rest.is_empty() {
+                    i += 1;
+                    command.get(i).cloned()
+                } else {
+                    Some(rest.to_string())
+                };
+                if matches!(flag, 't' | 's') {
+                    values.extend(value);
+                }
+                break;
             }
         }
         i += 1;
