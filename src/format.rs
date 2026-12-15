@@ -378,15 +378,31 @@ pub fn expand_format_for_window(fmt: &str, app: &AppState, win_idx: usize) -> St
         // Use write! to catch chrono format errors instead of panicking.
         // Expanded variable content has '%' escaped to '%%' above, so chrono
         // will only interpret the real strftime codes from the original format.
-        use std::fmt::Write;
-        let formatted = chrono::Local::now().format(&result);
-        let mut buf = String::with_capacity(result.len() + 32);
-        if write!(buf, "{}", formatted).is_ok() {
-            result = buf;
+        if let Some(expanded) = strftime_at(&result, &chrono::Local::now()) {
+            result = expanded;
         }
-        // On error, keep the pre-strftime result as-is
     }
     result
+}
+
+/// `fmt`'s strftime codes at `now`, or `None` when a code is not one the
+/// formatter knows: callers then keep `fmt` as it was, as tmux shows it.
+pub(crate) fn strftime_at<Tz: chrono::TimeZone>(fmt: &str, now: &chrono::DateTime<Tz>) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use std::fmt::Write;
+    let mut buf = String::with_capacity(fmt.len() + 32);
+    write!(buf, "{}", now.format(fmt)).ok()?;
+    Some(buf)
+}
+
+/// tmux's ctime time, as `#{t:...}` and the `*_string` variables show it.
+pub(crate) fn ctime_at<Tz: chrono::TimeZone>(at: &chrono::DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    at.format("%a %b %e %H:%M:%S %Y").to_string()
 }
 
 // NOTE: this doc block used to sit here, detached, describing `run_shell_command`
@@ -1019,7 +1035,7 @@ fn apply_modifier(m: &Modifier, value: &str, app: &AppState, win_idx: usize) -> 
             if let Ok(ts) = value.parse::<i64>() {
                 if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
                     let local: chrono::DateTime<chrono::Local> = dt.into();
-                    return local.format("%a %b %e %H:%M:%S %Y").to_string();
+                    return ctime_at(&local);
                 }
             }
             value.to_string()
@@ -1044,10 +1060,7 @@ fn apply_modifier(m: &Modifier, value: &str, app: &AppState, win_idx: usize) -> 
         Modifier::ExpandTime => {
             let expanded = expand_format_for_window(value, app, win_idx);
             if expanded.contains('%') {
-                use std::fmt::Write;
-                let formatted = chrono::Local::now().format(&expanded);
-                let mut buf = String::with_capacity(expanded.len() + 32);
-                if write!(buf, "{}", formatted).is_ok() { buf } else { expanded }
+                strftime_at(&expanded, &chrono::Local::now()).unwrap_or(expanded)
             } else {
                 expanded
             }
@@ -1453,9 +1466,8 @@ fn expand_client_var(var: &str, app: &AppState) -> Option<String> {
                 if var == "client_activity_string" { ci.last_activity.elapsed() } else { ci.connected_at.elapsed() }
             });
             match at {
-                Some(ago) => (chrono::Local::now() - chrono::Duration::from_std(ago).unwrap_or_default())
-                    .format("%a %b %e %H:%M:%S %Y").to_string(),
-                None => app.created_at.format("%a %b %e %H:%M:%S %Y").to_string(),
+                Some(ago) => ctime_at(&(chrono::Local::now() - chrono::Duration::from_std(ago).unwrap_or_default())),
+                None => ctime_at(&app.created_at),
             }
         }
         "client_key_table" => if app.client_prefix_active || matches!(app.mode, Mode::Prefix { .. }) {
@@ -1624,9 +1636,9 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
         "session_windows" => app.windows.len().to_string(),
         "session_id" => format!("${}", app.session_id),
         "session_created" => app.created_at.timestamp().to_string(),
-        "session_created_string" => app.created_at.format("%a %b %e %H:%M:%S %Y").to_string(),
+        "session_created_string" => ctime_at(&app.created_at),
         "session_activity" | "session_last_attached" => app.created_at.timestamp().to_string(),
-        "session_activity_string" => app.created_at.format("%a %b %e %H:%M:%S %Y").to_string(),
+        "session_activity_string" => ctime_at(&app.created_at),
         "session_group" | "session_group_list" => app.session_group.clone().unwrap_or_default(),
         "session_alerts" | "session_stack" => String::new(),
         "session_group_attached" => {
@@ -2695,6 +2707,10 @@ fn collect_pane_ids(node: &Node, ids: &mut Vec<usize>) {
 #[cfg(test)]
 #[path = "../tests-rs/test_format.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_format_strftime.rs"]
+mod tests_strftime;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue662_mouse_flag_formats.rs"]
