@@ -241,7 +241,7 @@ pub fn expand_format_for_window(fmt: &str, app: &AppState, win_idx: usize) -> St
     let mut i = 0;
 
     // Whether the original format contains strftime %-sequences.
-    // If so, we need to escape '%' in expanded variable content so chrono
+    // If so, we need to escape '%' in expanded variable content so strftime
     // only interprets the real strftime codes from the original format.
     let has_strftime = !NO_STRFTIME.get() && fmt.contains('%');
 
@@ -352,7 +352,7 @@ pub fn expand_format_for_window(fmt: &str, app: &AppState, win_idx: usize) -> St
                     if let Some(w) = app.windows.get(shorthand_idx) {
                         let active_id = get_active_pane_id(&w.root, &w.active_path).unwrap_or(0);
                         if has_strftime {
-                            // Escape the '%' so chrono doesn't misinterpret %0, %1, etc.
+                            // Escape the '%' so strftime doesn't misinterpret %0, %1, etc.
                             result.push_str(&format!("%%{}", active_id));
                         } else {
                             result.push_str(&format!("%{}", active_id));
@@ -375,18 +375,51 @@ pub fn expand_format_for_window(fmt: &str, app: &AppState, win_idx: usize) -> St
     }
     // Expand strftime %-sequences only if the ORIGINAL format contained '%'
     if has_strftime && result.contains('%') {
-        // Use write! to catch chrono format errors instead of panicking.
-        // Expanded variable content has '%' escaped to '%%' above, so chrono
+        // A format error keeps the result as it was instead of panicking.
+        // Expanded variable content has '%' escaped to '%%' above, so strftime
         // will only interpret the real strftime codes from the original format.
-        use std::fmt::Write;
-        let formatted = chrono::Local::now().format(&result);
-        let mut buf = String::with_capacity(result.len() + 32);
-        if write!(buf, "{}", formatted).is_ok() {
-            result = buf;
+        if let Some(expanded) = strftime_at(&result, &jiff::ZonedDateTime::now()) {
+            result = expanded;
         }
-        // On error, keep the pre-strftime result as-is
     }
     result
+}
+
+/// `fmt`'s strftime codes at `now`, or `None` when a code is not one the
+/// formatter knows: callers then keep `fmt` as it was, as tmux shows it.
+pub(crate) fn strftime_at(fmt: &str, now: &jiff::ZonedDateTime) -> Option<String> {
+    jiff::fmt::strtime::format(c_locale(fmt).as_bytes(), now).ok()
+}
+
+/// tmux formats with C's strftime in the C locale. jiff renders `%c`, `%x`
+/// and `%r` its own way and has no `%v`, so each becomes its C-locale
+/// fields first; a `%%` stays as it is.
+fn c_locale(fmt: &str) -> std::borrow::Cow<'_, str> {
+    if !fmt.contains(['c', 'x', 'r', 'v']) {
+        return fmt.into();
+    }
+    let mut out = String::with_capacity(fmt.len() + 16);
+    let mut chars = fmt.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('c') => out.push_str("%a %b %e %H:%M:%S %Y"),
+            Some('x') => out.push_str("%m/%d/%y"),
+            Some('r') => out.push_str("%I:%M:%S %p"),
+            Some('v') => out.push_str("%e-%b-%Y"),
+            Some(next) => { out.push('%'); out.push(next); }
+            None => out.push('%'),
+        }
+    }
+    out.into()
+}
+
+/// tmux's ctime time, as `#{t:...}` and the `*_string` variables show it.
+pub(crate) fn ctime_at(at: &jiff::ZonedDateTime) -> String {
+    at.strftime("%a %b %e %H:%M:%S %Y").to_string()
 }
 
 // NOTE: this doc block used to sit here, detached, describing `run_shell_command`
@@ -543,7 +576,7 @@ fn run_shell_command(cmd: &str, app: &AppState) -> String {
     last_value
 }
 
-/// Escape '%' to '%%' in expanded variable content so chrono's strftime
+/// Escape '%' to '%%' in expanded variable content so strftime
 /// doesn't misinterpret user content (pane titles, pane IDs, etc.) as
 /// format specifiers.
 #[inline]
@@ -1017,9 +1050,8 @@ fn apply_modifier(m: &Modifier, value: &str, app: &AppState, win_idx: usize) -> 
     match m {
         Modifier::Time => {
             if let Ok(ts) = value.parse::<i64>() {
-                if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
-                    let local: chrono::DateTime<chrono::Local> = dt.into();
-                    return local.format("%a %b %e %H:%M:%S %Y").to_string();
+                if let Ok(t) = jiff::Timestamp::from_second(ts) {
+                    return ctime_at(&t.to_zoned_datetime(jiff::tz::TimeZone::system()));
                 }
             }
             value.to_string()
@@ -1044,10 +1076,7 @@ fn apply_modifier(m: &Modifier, value: &str, app: &AppState, win_idx: usize) -> 
         Modifier::ExpandTime => {
             let expanded = expand_format_for_window(value, app, win_idx);
             if expanded.contains('%') {
-                use std::fmt::Write;
-                let formatted = chrono::Local::now().format(&expanded);
-                let mut buf = String::with_capacity(expanded.len() + 32);
-                if write!(buf, "{}", formatted).is_ok() { buf } else { expanded }
+                strftime_at(&expanded, &jiff::ZonedDateTime::now()).unwrap_or(expanded)
             } else {
                 expanded
             }
@@ -1442,20 +1471,19 @@ fn expand_client_var(var: &str, app: &AppState) -> Option<String> {
         "client_prefix" => if app.client_prefix_active || matches!(app.mode, Mode::Prefix { .. }) { "1".into() } else { "0".into() },
         "client_activity" => match format_client(app) {
             Some(ci) => epoch_secs_ago(ci.last_activity.elapsed()).to_string(),
-            None => app.created_at.timestamp().to_string(),
+            None => app.created_at.timestamp().as_second().to_string(),
         },
         "client_created" => match format_client(app) {
             Some(ci) => epoch_secs_ago(ci.connected_at.elapsed()).to_string(),
-            None => app.created_at.timestamp().to_string(),
+            None => app.created_at.timestamp().as_second().to_string(),
         },
         "client_activity_string" | "client_created_string" => {
             let at = format_client(app).map(|ci| {
                 if var == "client_activity_string" { ci.last_activity.elapsed() } else { ci.connected_at.elapsed() }
             });
             match at {
-                Some(ago) => (chrono::Local::now() - chrono::Duration::from_std(ago).unwrap_or_default())
-                    .format("%a %b %e %H:%M:%S %Y").to_string(),
-                None => app.created_at.format("%a %b %e %H:%M:%S %Y").to_string(),
+                Some(ago) => ctime_at(&jiff::ZonedDateTime::now().checked_sub(ago).unwrap_or_else(|_| jiff::ZonedDateTime::now())),
+                None => ctime_at(&app.created_at),
             }
         }
         "client_key_table" => if app.client_prefix_active || matches!(app.mode, Mode::Prefix { .. }) {
@@ -1623,10 +1651,10 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
         "session_attached" => app.attached_clients.to_string(),
         "session_windows" => app.windows.len().to_string(),
         "session_id" => format!("${}", app.session_id),
-        "session_created" => app.created_at.timestamp().to_string(),
-        "session_created_string" => app.created_at.format("%a %b %e %H:%M:%S %Y").to_string(),
-        "session_activity" | "session_last_attached" => app.created_at.timestamp().to_string(),
-        "session_activity_string" => app.created_at.format("%a %b %e %H:%M:%S %Y").to_string(),
+        "session_created" => app.created_at.timestamp().as_second().to_string(),
+        "session_created_string" => ctime_at(&app.created_at),
+        "session_activity" | "session_last_attached" => app.created_at.timestamp().as_second().to_string(),
+        "session_activity_string" => ctime_at(&app.created_at),
         "session_group" | "session_group_list" => app.session_group.clone().unwrap_or_default(),
         "session_alerts" | "session_stack" => String::new(),
         "session_group_attached" => {
@@ -1660,7 +1688,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
         "window_width" => win.area.width.to_string(),
         "window_height" => win.area.height.to_string(),
         "window_format" => "1".into(),
-        "window_activity" => app.created_at.timestamp().to_string(),
+        "window_activity" => app.created_at.timestamp().as_second().to_string(),
         "window_silence_flag" => if win.silence_flag { "1".into() } else { "0".into() },
         "window_bell_flag" => if win.bell_flag { "1".into() } else { "0".into() },
         "window_linked" => if win.linked_from.is_some() { "1".into() } else { "0".into() },
@@ -2350,7 +2378,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             let idx = BUFFER_IDX_OVERRIDE.get().unwrap_or(0);
             app.paste_buffers.get(idx).map(|b| b.name.clone()).unwrap_or_default()
         }
-        "buffer_created" => app.created_at.timestamp().to_string(),
+        "buffer_created" => app.created_at.timestamp().as_second().to_string(),
 
         // ── Client ──
         // Every client_* variable is answered by expand_client_var (#724).
@@ -2372,7 +2400,7 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
             crate::session::read_namespace_instance(app.socket_name.as_deref()).unwrap_or_default()
         }
         "version" => VERSION.to_string(),
-        "start_time" => app.created_at.timestamp().to_string(),
+        "start_time" => app.created_at.timestamp().as_second().to_string(),
         "socket_path" => {
             // The server that answered (#730): `<dir>/default`, `<dir>/<-L label>`,
             // or the exact `-S` path its namespace was created for.
@@ -2695,6 +2723,10 @@ fn collect_pane_ids(node: &Node, ids: &mut Vec<usize>) {
 #[cfg(test)]
 #[path = "../tests-rs/test_format.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_format_strftime.rs"]
+mod tests_strftime;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue662_mouse_flag_formats.rs"]

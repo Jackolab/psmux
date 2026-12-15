@@ -2139,7 +2139,7 @@ if control_echo || control_noecho {
     {
         let mut ws = write_lock.lock().unwrap();
         if control_noecho {
-            let init_ts = chrono::Utc::now().timestamp();
+            let init_ts = jiff::Timestamp::now().as_second();
             // DCS opener (no newline) immediately followed by %begin, sent
             // as one write: the bytes are the same, only the send count drops.
             let _ = write!(ws, "\x1bP1000p%begin {0} 1 0\n%end {0} 1 0\n", init_ts);
@@ -2218,7 +2218,7 @@ if control_echo || control_noecho {
             });
             if let Some(name) = unknown {
                 cmd_counter += 1;
-                let ts = chrono::Utc::now().timestamp();
+                let ts = jiff::Timestamp::now().as_second();
                 let mut out = String::new();
                 if control_echo {
                     out.push_str(stripped);
@@ -2245,7 +2245,7 @@ if control_echo || control_noecho {
         if trimmed.is_empty() { continue; }
 
         cmd_counter += 1;
-        let ts = chrono::Utc::now().timestamp();
+        let ts = jiff::Timestamp::now().as_second();
 
         // A send merged into the one before it: its keys went out with that
         // write, and it answers its own empty block like any send (#799).
