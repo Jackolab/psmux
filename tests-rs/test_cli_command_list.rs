@@ -138,6 +138,39 @@ fn target_values_are_read_spelled_apart_attached_and_clustered() {
     assert!(command_list_target_values(&v(&["send-keys", "--", "-t", "y"])).is_empty());
 }
 
+/// A flag that takes no value names no target: show-options' -s is the
+/// server flag, so `-sv` must not read "v" as a session (tenax #11487).
+#[test]
+fn a_value_less_s_or_t_names_no_target() {
+    assert!(command_list_target_values(&v(&["show-options", "-sv", "extended-keys"])).is_empty());
+    assert!(command_list_target_values(&v(&["set-option", "-sq", "escape-time", "10"])).is_empty());
+    assert_eq!(command_list_target_values(&v(&["show-options", "-v", "-t", "o", "mouse"])), v(&["o"]));
+}
+
+/// Tenax's options snapshot: twelve reads, each followed by a marker, as
+/// one CLI list. Every command shares the routed session, so the whole
+/// list is one connection; a command that does not is run as its own
+/// invocation of the binary, one more process and round trip each.
+#[test]
+fn an_options_snapshot_list_stays_on_one_connection() {
+    let mut list: Vec<Vec<&str>> = Vec::new();
+    for o in ["extended-keys", "set-clipboard", "focus-events", "terminal-features", "escape-time", "allow-passthrough"] {
+        list.push(vec!["show-options", "-sv", o]);
+    }
+    for o in ["focus-events", "history-limit", "paste-detection"] {
+        list.push(vec!["show-options", "-gv", o]);
+    }
+    for o in ["mouse", "history-limit"] {
+        list.push(vec!["show-options", "-v", "-t", "o", o]);
+    }
+    let alone: Vec<_> = list
+        .iter()
+        .flat_map(|read| [read.clone(), vec!["display-message", "-p", "@@tenax-opts@@"]])
+        .filter(|cmd| !command_list_shares_session(&v(cmd), None, "o"))
+        .collect();
+    assert!(alone.is_empty(), "commands run as their own invocation: {alone:?}");
+}
+
 #[test]
 fn a_command_on_the_routed_session_shares_its_connection() {
     for argv in [
