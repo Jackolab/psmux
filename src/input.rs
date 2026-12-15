@@ -3850,8 +3850,8 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
 /// menu or confirm prompt to that pane (#828).
 pub(crate) fn input_has_no_single_writer(mode: &Mode, sync_input: bool, names_pane: bool) -> bool {
     let overlay = matches!(mode, Mode::PopupMode { .. } | Mode::ConfirmMode { .. } | Mode::MenuMode { .. });
-    let _ = names_pane;
-    mode.in_copy() || overlay || matches!(mode, Mode::ClockMode | Mode::PaneChooser { .. }) || sync_input
+    let overlay_took_it = overlay && !names_pane;
+    mode.in_copy() || overlay_took_it || matches!(mode, Mode::ClockMode | Mode::PaneChooser { .. }) || sync_input
 }
 
 /// Answer `reply` with whether the input queued so far reached the pane
