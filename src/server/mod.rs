@@ -3927,7 +3927,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         String::new()
                     };
                     let windows = app.windows.len();
-                    let created = app.created_at.format("%a %b %e %H:%M:%S %Y");
+                    let created = crate::format::ctime_at(&app.created_at);
                     let line = format!("{}: {} windows (created {}){}{}\n", app.session_name, windows, created, group, attached);
                     let _ = resp.send(line);
                 }
