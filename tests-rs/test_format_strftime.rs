@@ -3,11 +3,11 @@
 use super::*;
 
 /// Saturday 7 March 2026, 14:05:09.042 at UTC+1.
-fn at() -> chrono::DateTime<chrono::FixedOffset> {
-    use chrono::TimeZone;
-    chrono::FixedOffset::east_opt(3600).unwrap()
-        .with_ymd_and_hms(2026, 3, 7, 14, 5, 9).unwrap()
-        + chrono::Duration::milliseconds(42)
+fn at() -> jiff::ZonedDateTime {
+    jiff::civil::date(2026, 3, 7)
+        .at(14, 5, 9, 42_000_000)
+        .to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(1)))
+        .unwrap()
 }
 
 fn expand(fmt: &str) -> Option<String> {
