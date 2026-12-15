@@ -147,6 +147,24 @@ fn a_value_less_s_or_t_names_no_target() {
     assert_eq!(command_list_target_values(&v(&["show-options", "-v", "-t", "o", "mouse"])), v(&["o"]));
 }
 
+/// An optional-value flag (`::` in the template) takes only what is
+/// attached to it, never the next argument: resize-pane's -D must not
+/// swallow the -t after it (orchestrator review @ca9211e2).
+#[test]
+fn an_optional_value_flag_never_takes_the_next_argument() {
+    assert_eq!(command_list_target_values(&v(&["resize-pane", "-D", "-t", "other", "5"])), v(&["other"]));
+    assert_eq!(command_list_target_values(&v(&["move-pane", "-L", "-t", "other"])), v(&["other"]));
+    assert_eq!(command_list_target_values(&v(&["resize-pane", "-D5", "-t", "other"])), v(&["other"]));
+}
+
+/// A command whose template has no -t or -s still has them read as
+/// taking a value, as main.rs reads any -t to route a lone command.
+#[test]
+fn a_target_flag_outside_the_template_is_still_read() {
+    assert_eq!(command_list_target_values(&v(&["show-buffer", "-t", "other"])), v(&["other"]));
+    assert_eq!(command_list_target_values(&v(&["show-buffer", "-tother"])), v(&["other"]));
+}
+
 /// Tenax's options snapshot: twelve reads, each followed by a marker, as
 /// one CLI list. Every command shares the routed session, so the whole
 /// list is one connection; a command that does not is run as its own
