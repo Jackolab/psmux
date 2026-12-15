@@ -157,12 +157,14 @@ fn an_optional_value_flag_never_takes_the_next_argument() {
     assert_eq!(command_list_target_values(&v(&["resize-pane", "-D5", "-t", "other"])), v(&["other"]));
 }
 
-/// A command whose template has no -t or -s still has them read as
-/// taking a value, as main.rs reads any -t to route a lone command.
+/// A command whose template has no -t still has it read as taking a
+/// value, as main.rs reads any -t to route a lone command. An -s outside
+/// the template is only a flag: routing never reads it.
 #[test]
 fn a_target_flag_outside_the_template_is_still_read() {
     assert_eq!(command_list_target_values(&v(&["show-buffer", "-t", "other"])), v(&["other"]));
     assert_eq!(command_list_target_values(&v(&["show-buffer", "-tother"])), v(&["other"]));
+    assert!(command_list_target_values(&v(&["show-buffer", "-s", "other"])).is_empty());
 }
 
 /// Tenax's options snapshot: twelve reads, each followed by a marker, as
