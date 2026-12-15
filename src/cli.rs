@@ -1120,6 +1120,24 @@ pub fn command_list_runs_alone(command: &str) -> bool {
     )
 }
 
+/// How a command list reads `-<flag>`: as the command's template says,
+/// except that a -t or -s the template lacks still takes a value, the way
+/// main.rs reads any -t to route a lone command.
+fn command_list_flag_value(command: &str, flag: char) -> FlagValue {
+    let kind = match args_template(command) {
+        Some(template) => match flag_value_kind(template, flag) {
+            FlagValue::None => flag_value_kind(psmux_extra_flags(command), flag),
+            kind => kind,
+        },
+        None => FlagValue::None,
+    };
+    let in_template = args_template(command).is_some_and(|t| t.contains(flag));
+    if kind == FlagValue::None && matches!(flag, 't' | 's') && !in_template {
+        return FlagValue::Required;
+    }
+    kind
+}
+
 /// The values a command's `-t` and `-s` flags name, spelled apart (`-t x`),
 /// attached (`-tx`) or ending a cluster (`-dt x`). Scanning stops at `--`.
 /// Reading too much is harmless: the caller only uses these to decide that a
@@ -1139,15 +1157,18 @@ pub fn command_list_target_values(command: &[String]) -> Vec<String> {
             // the cluster, or the next argument. `show-options -sv` has no
             // value at all: its -s is the server flag.
             for (at, flag) in letters.char_indices() {
-                if !flag_takes_value(name, flag) {
+                let kind = command_list_flag_value(name, flag);
+                if kind == FlagValue::None {
                     continue;
                 }
                 let rest = &letters[at + flag.len_utf8()..];
-                let value = if rest.is_empty() {
+                let value = if !rest.is_empty() {
+                    Some(rest.to_string())
+                } else if kind == FlagValue::Required {
                     i += 1;
                     command.get(i).cloned()
                 } else {
-                    Some(rest.to_string())
+                    None
                 };
                 if matches!(flag, 't' | 's') {
                     values.extend(value);
