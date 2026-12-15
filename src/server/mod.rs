@@ -5390,7 +5390,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // Warm server's created_at is the warm process start time, not the
                     // user's session-creation time — reset on claim or list-sessions /
                     // session_created / uptime would report the warm pool's age.
-                    app.created_at = chrono::Local::now();
+                    app.created_at = jiff::ZonedDateTime::now();
                     // Same reason for the status-interval phase: the warm server skips
                     // the timer (see should_run_status_interval_timer), so its last-fire
                     // stamp is the warm start time — reset it so a claimed session fires
@@ -7992,7 +7992,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         std::process::id(),
                         app.session_name,
                         app.windows.len(),
-                        (chrono::Local::now() - app.created_at).num_seconds(),
+                        (jiff::Timestamp::now().as_second() - app.created_at.timestamp().as_second()),
                         {
                             crate::paths::port_file(&app.port_file_base())
                         }
