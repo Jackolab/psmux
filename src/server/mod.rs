@@ -2299,6 +2299,19 @@ fn run_copy_mode_command_by_name(app: &mut AppState, cmd: &str) {
 }
 
 
+/// #828: does this request name a window or pane of its own?  A send-keys
+/// that does is input for that pane, never for an overlay the client has open.
+pub(crate) fn request_names_pane(req: &CtrlReq) -> bool {
+    matches!(req, CtrlReq::Targeted(t, _)
+        if t.win.is_some() || t.win_name.is_some() || t.pane.is_some())
+}
+
+/// The loop's answer to CtrlReq::InputResult: whether the input queued so far
+/// reached its pane.  `names_pane`: the request named that pane (#828).
+pub(crate) fn answer_input_result(app: &mut AppState, reply: mpsc::Sender<bool>, names_pane: bool) {
+    crate::input::queue_input_result(app, reply, names_pane);
+}
+
 pub fn run_server(session_name: String, socket_name: Option<String>, initial_command: Option<String>, raw_command: Option<Vec<String>>, start_dir: Option<String>, window_name: Option<String>, init_size: Option<(u16, u16)>, group_target: Option<String>, env_vars: Vec<(String, String)>) -> io::Result<()> {
     crate::startup_trace::mark("srv.entry");
     // From here on this process is the server: a console injection must leave
@@ -3355,8 +3368,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // #828: does this request name a window or pane of its
                     // own?  A send-keys that does is input for that pane,
                     // never for an overlay the client has open.
-                    let names_pane = matches!(&req, CtrlReq::Targeted(t, _)
-                        if t.win.is_some() || t.win_name.is_some() || t.pane.is_some());
+                    let names_pane = request_names_pane(&req);
                     let req = match req {
                         CtrlReq::Targeted(target, inner) => {
                             match temp_target::apply_temp_target(&mut app, &mut temp_focus_restore, &target) {
@@ -4701,9 +4713,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     send_bytes_to_active(&mut app, &bytes)?;
                 }
 
-                CtrlReq::InputResult(reply) => {
-                    crate::input::queue_input_result(&mut app, reply, names_pane);
-                }
+                CtrlReq::InputResult(reply) => answer_input_result(&mut app, reply, false),
                 CtrlReq::FeedPaneOutput(bytes) => {
                     feed_output_to_active(&mut app, &bytes)?;
                 }
@@ -9400,6 +9410,10 @@ mod test_issue674_claim_window_name;
 #[cfg(test)]
 #[path = "../../tests-rs/test_issue677_warm_spawn_lock.rs"]
 mod test_issue677_warm_spawn_lock;
+#[cfg(test)]
+#[path = "../../tests-rs/test_input_result_overlay.rs"]
+mod test_input_result_overlay;
+
 #[cfg(test)]
 #[path = "../../tests-rs/test_tenax1990_warm_respawn.rs"]
 mod test_tenax1990_warm_respawn;
