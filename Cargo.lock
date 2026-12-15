@@ -309,6 +309,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+dependencies = [
+ "iana-time-zone",
+ "js-sys",
+ "num-traits",
+ "wasm-bindgen",
+ "windows-link",
+]
+
+[[package]]
 name = "compact_str"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1353,13 +1366,13 @@ version = "3.4.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "chrono",
  "crossterm",
  "glob",
  "parking_lot",
  "portable-pty-psmux",
  "ratatui",
  "regex",
- "sad-chrono",
  "serde",
  "serde_json",
  "unicode-width",
@@ -1605,19 +1618,6 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
-name = "sad-chrono"
-version = "0.4.48"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40c1e965d1127356b9a8fd1ab666b2d5300e2ec4b913170c3da74d6f8a1e52b2"
-dependencies = [
- "iana-time-zone",
- "js-sys",
- "num-traits",
- "wasm-bindgen",
- "windows-link",
-]
 
 [[package]]
 name = "scopeguard"
