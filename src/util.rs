@@ -53,6 +53,18 @@ impl portable_pty::MasterPty for StubMasterPty {
     fn take_writer(&self) -> Result<Box<dyn io::Write + Send>, anyhow::Error> {
         Ok(Box::new(io::sink()))
     }
+    #[cfg(unix)]
+    fn process_group_leader(&self) -> Option<i32> {
+        None
+    }
+    #[cfg(unix)]
+    fn as_raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
+        None
+    }
+    #[cfg(unix)]
+    fn tty_name(&self) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 /// The master and the writer for a pane fixture, without a pseudo console.
@@ -115,6 +127,7 @@ impl portable_pty::Child for StubChild {
     fn process_id(&self) -> Option<u32> {
         None
     }
+    #[cfg(windows)]
     fn as_raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
         None
     }
