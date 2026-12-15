@@ -495,14 +495,19 @@ pub fn validate_command_line_flags<S: AsRef<str>>(tokens: &[S]) -> Result<(), St
 /// Without it a hand-written parser has to keep its own list of value-taking
 /// flags, and the flag it forgets turns its value into a positional argument.
 pub fn flag_takes_value(command: &str, flag: char) -> bool {
+    command_flag_value(command, flag) != FlagValue::None
+}
+
+/// How `-<flag>` takes a value for `command`: its tmux template, then the
+/// flags psmux adds on top.
+fn command_flag_value(command: &str, flag: char) -> FlagValue {
     let Some(template) = args_template(command) else {
-        return false;
+        return FlagValue::None;
     };
-    let kind = match flag_value_kind(template, flag) {
+    match flag_value_kind(template, flag) {
         FlagValue::None => flag_value_kind(psmux_extra_flags(command), flag),
         kind => kind,
-    };
-    kind != FlagValue::None
+    }
 }
 
 /// The first operand of `command` in `args` (the tokens after the command
@@ -1121,18 +1126,12 @@ pub fn command_list_runs_alone(command: &str) -> bool {
 }
 
 /// How a command list reads `-<flag>`: as the command's template says,
-/// except that a -t or -s the template lacks still takes a value, the way
-/// main.rs reads any -t to route a lone command.
+/// except that a -t the template lacks still takes a value, the way main.rs
+/// reads any -t to route a lone command.
 fn command_list_flag_value(command: &str, flag: char) -> FlagValue {
-    let kind = match args_template(command) {
-        Some(template) => match flag_value_kind(template, flag) {
-            FlagValue::None => flag_value_kind(psmux_extra_flags(command), flag),
-            kind => kind,
-        },
-        None => FlagValue::None,
-    };
+    let kind = command_flag_value(command, flag);
     let in_template = args_template(command).is_some_and(|t| t.contains(flag));
-    if kind == FlagValue::None && matches!(flag, 't' | 's') && !in_template {
+    if kind == FlagValue::None && flag == 't' && !in_template {
         return FlagValue::Required;
     }
     kind
