@@ -110,3 +110,17 @@ fn send_keys_x_answers_the_copy_command_outcome() {
     assert_eq!(one_shot("send-keys -X cancel", Some(false)), "OK\nERROR: not in a mode\n");
     assert_eq!(one_shot("send-keys -X cancel", Some(true)), "OK\n");
 }
+
+/// #828: a send-keys that names a pane goes past an open popup, menu or
+/// confirm prompt to that pane, so its pane writer answers for the keys.
+/// Untargeted keys still go to the overlay, which has no writer to ask.
+#[test]
+fn a_named_pane_behind_an_overlay_is_asked_for_its_input_result() {
+    use crate::input::input_has_no_single_writer;
+    use crate::types::Mode;
+    let confirm = Mode::ConfirmMode { prompt: String::new(), command: String::new(), input: String::new() };
+    assert!(!input_has_no_single_writer(&confirm, false, true), "the named pane's writer answers");
+    assert!(input_has_no_single_writer(&confirm, false, false), "the overlay took untargeted keys");
+    assert!(input_has_no_single_writer(&confirm, true, true), "sync input has no single writer");
+    assert!(!input_has_no_single_writer(&Mode::Passthrough, false, false));
+}

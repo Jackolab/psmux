@@ -4702,7 +4702,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
 
                 CtrlReq::InputResult(reply) => {
-                    crate::input::queue_input_result(&mut app, reply);
+                    crate::input::queue_input_result(&mut app, reply, names_pane);
                 }
                 CtrlReq::FeedPaneOutput(bytes) => {
                     feed_output_to_active(&mut app, &bytes)?;

@@ -3844,14 +3844,22 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether send-keys input went somewhere with no single pane writer to ask:
+/// a mode or overlay took it, or sync input broadcast it.  `names_pane`:
+/// the request named a window or pane, which sends its keys past a popup,
+/// menu or confirm prompt to that pane (#828).
+pub(crate) fn input_has_no_single_writer(mode: &Mode, sync_input: bool, names_pane: bool) -> bool {
+    let overlay = matches!(mode, Mode::PopupMode { .. } | Mode::ConfirmMode { .. } | Mode::MenuMode { .. });
+    let _ = names_pane;
+    mode.in_copy() || overlay || matches!(mode, Mode::ClockMode | Mode::PaneChooser { .. }) || sync_input
+}
+
 /// Answer `reply` with whether the input queued so far reached the pane
 /// `send_text_to_active` writes to.  The writer answers on its own thread,
 /// so the server loop never waits.  Input a mode or popup takes, and sync
 /// input, has no single writer to ask: those answer true, as before.
-pub fn queue_input_result(app: &mut AppState, reply: std::sync::mpsc::Sender<bool>) {
-    let intercepted = app.mode.in_copy() || matches!(app.mode,
-        Mode::ClockMode | Mode::PopupMode { .. } | Mode::ConfirmMode { .. } | Mode::MenuMode { .. } | Mode::PaneChooser { .. });
-    if intercepted || app.sync_input {
+pub fn queue_input_result(app: &mut AppState, reply: std::sync::mpsc::Sender<bool>, names_pane: bool) {
+    if input_has_no_single_writer(&app.mode, app.sync_input, names_pane) {
         let _ = reply.send(true);
         return;
     }
