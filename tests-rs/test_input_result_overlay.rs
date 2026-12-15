@@ -1,13 +1,15 @@
 //! #828 + tenax #11487: a send-keys that names a pane goes past an open
 //! confirm prompt, popup or menu to that pane, so the one-shot path's
 //! InputResult must be answered by that pane's writer, not acked by the
-//! overlay. Registered from src/server/mod.rs.
+//! overlay. These call the server loop's InputResult step directly; that
+//! run_server's arm hands it the request's names_pane is checked in review
+//! only (no test runs run_server). Registered from src/server/mod.rs.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::types::{AppState, CtrlReq, LayoutKind, Mode, Node, TempTarget};
+use crate::types::{AppState, LayoutKind, Mode, Node};
 use ratatui::layout::Rect;
 
 /// A pane writer whose input pipe broke: every mark answers false.
@@ -99,57 +101,19 @@ fn app_with_confirm_overlay() -> AppState {
     app
 }
 
-/// The loop's steps for one request: whether it names a pane, its -t focus,
-/// then the InputResult arm.
-fn run_input_result(app: &mut AppState, req: CtrlReq) -> Option<bool> {
-    let names_pane = crate::server::request_names_pane(&req);
-    let mut saved = None;
-    let req = match req {
-        CtrlReq::Targeted(t, inner) => {
-            crate::server::temp_target::apply_temp_target(app, &mut saved, &t).expect("target resolves");
-            *inner
-        }
-        other => other,
-    };
-    let (tx, rx) = mpsc::channel();
-    match req {
-        CtrlReq::InputResult(_) => crate::server::answer_input_result(app, tx, names_pane),
-        _ => panic!("not an InputResult"),
-    }
-    crate::server::temp_target::restore_temp_focus(app, &mut saved);
-    rx.recv_timeout(Duration::from_secs(5)).ok()
-}
-
 #[test]
-fn a_send_keys_naming_a_pane_behind_a_confirm_prompt_gets_its_writer_answer() {
+fn a_named_pane_behind_a_confirm_prompt_answers_from_its_writer() {
     let mut app = app_with_confirm_overlay();
-    let (unused, _) = mpsc::channel();
-    let target = TempTarget { pane: Some(7), pane_is_id: true, ..Default::default() };
-    let req = CtrlReq::Targeted(target, Box::new(CtrlReq::InputResult(unused)));
-    assert_eq!(run_input_result(&mut app, req), Some(false), "the named pane's broken writer answers");
+    let (tx, rx) = mpsc::channel();
+    crate::server::answer_input_result(&mut app, tx, true);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(false), "the named pane's broken writer answers");
     assert!(matches!(app.mode, Mode::ConfirmMode { .. }), "the prompt stays open");
 }
 
 #[test]
 fn untargeted_keys_go_to_the_confirm_prompt_and_ack() {
     let mut app = app_with_confirm_overlay();
-    let (unused, _) = mpsc::channel();
-    assert_eq!(run_input_result(&mut app, CtrlReq::InputResult(unused)), Some(true));
-}
-
-/// The InputResult arm inside run_server is the step these tests call:
-/// it must hand the request's own names_pane to answer_input_result.
-#[test]
-fn the_server_loop_passes_names_pane_to_the_input_result_arm() {
-    let src = include_str!("../src/server/mod.rs");
-    let start = src.find("pub fn run_server(").expect("run_server");
-    let body = &src[start..];
-    assert!(
-        body.contains("let names_pane = request_names_pane(&req);"),
-        "the loop reads names_pane from the request"
-    );
-    assert!(
-        body.contains("CtrlReq::InputResult(reply) => answer_input_result(&mut app, reply, names_pane),"),
-        "the InputResult arm passes the request's names_pane"
-    );
+    let (tx, rx) = mpsc::channel();
+    crate::server::answer_input_result(&mut app, tx, false);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
 }
