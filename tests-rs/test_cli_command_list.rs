@@ -138,6 +138,59 @@ fn target_values_are_read_spelled_apart_attached_and_clustered() {
     assert!(command_list_target_values(&v(&["send-keys", "--", "-t", "y"])).is_empty());
 }
 
+/// A flag that takes no value names no target: show-options' -s is the
+/// server flag, so `-sv` must not read "v" as a session (tenax #11487).
+#[test]
+fn a_value_less_s_or_t_names_no_target() {
+    assert!(command_list_target_values(&v(&["show-options", "-sv", "extended-keys"])).is_empty());
+    assert!(command_list_target_values(&v(&["set-option", "-sq", "escape-time", "10"])).is_empty());
+    assert_eq!(command_list_target_values(&v(&["show-options", "-v", "-t", "o", "mouse"])), v(&["o"]));
+}
+
+/// An optional-value flag (`::` in the template) takes only what is
+/// attached to it, never the next argument: resize-pane's -D must not
+/// swallow the -t after it (orchestrator review @ca9211e2).
+#[test]
+fn an_optional_value_flag_never_takes_the_next_argument() {
+    assert_eq!(command_list_target_values(&v(&["resize-pane", "-D", "-t", "other", "5"])), v(&["other"]));
+    assert_eq!(command_list_target_values(&v(&["move-pane", "-L", "-t", "other"])), v(&["other"]));
+    assert_eq!(command_list_target_values(&v(&["resize-pane", "-D5", "-t", "other"])), v(&["other"]));
+}
+
+/// A command whose template has no -t still has it read as taking a
+/// value, as main.rs reads any -t to route a lone command. An -s outside
+/// the template is only a flag: routing never reads it.
+#[test]
+fn a_target_flag_outside_the_template_is_still_read() {
+    assert_eq!(command_list_target_values(&v(&["show-buffer", "-t", "other"])), v(&["other"]));
+    assert_eq!(command_list_target_values(&v(&["show-buffer", "-tother"])), v(&["other"]));
+    assert!(command_list_target_values(&v(&["show-buffer", "-s", "other"])).is_empty());
+}
+
+/// Tenax's options snapshot: twelve reads, each followed by a marker, as
+/// one CLI list. Every command shares the routed session, so the whole
+/// list is one connection; a command that does not is run as its own
+/// invocation of the binary, one more process and round trip each.
+#[test]
+fn an_options_snapshot_list_stays_on_one_connection() {
+    let mut list: Vec<Vec<&str>> = Vec::new();
+    for o in ["extended-keys", "set-clipboard", "focus-events", "terminal-features", "escape-time", "allow-passthrough"] {
+        list.push(vec!["show-options", "-sv", o]);
+    }
+    for o in ["focus-events", "history-limit", "paste-detection"] {
+        list.push(vec!["show-options", "-gv", o]);
+    }
+    for o in ["mouse", "history-limit"] {
+        list.push(vec!["show-options", "-v", "-t", "o", o]);
+    }
+    let alone: Vec<_> = list
+        .iter()
+        .flat_map(|read| [read.clone(), vec!["display-message", "-p", "@@tenax-opts@@"]])
+        .filter(|cmd| !command_list_shares_session(&v(cmd), None, "o"))
+        .collect();
+    assert!(alone.is_empty(), "commands run as their own invocation: {alone:?}");
+}
+
 #[test]
 fn a_command_on_the_routed_session_shares_its_connection() {
     for argv in [

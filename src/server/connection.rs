@@ -550,7 +550,7 @@ fn auth_debug(msg: &str) {
         let tmp = std::env::var("TEMP")
             .or_else(|_| std::env::var("TMP"))
             .unwrap_or_else(|_| ".".to_string());
-        let path = format!("{}\\psmux_auth_debug.log", tmp);
+        let path = crate::paths::join_parts(&[&tmp, "psmux_auth_debug.log"]);
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -604,7 +604,9 @@ fn split_top_level_semicolons(s: &str) -> Vec<String> {
 /// control route used to carry its own copy that knew only -H and -l: -X
 /// typed its copy command's NAME into the pane, and -N and `--` were
 /// dropped (issue #799). The error is tmux's for a refused -X.
-fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Result<(), String> {
+/// Queues the keys `args` name. `Ok(true)`: it queued input for the pane
+/// writer (keys, -l, -p, -H), which a one-shot caller then asks about.
+fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Result<bool, String> {
     // End-of-options: a bare `--` terminates flag parsing. Every token after
     // it is an operand even if it begins with '-', and `--` itself is
     // consumed. Without this, `send-keys -l -- -foo` dropped `--` as a dash
@@ -678,6 +680,7 @@ fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Res
             repeat_count = count_str.parse::<usize>().unwrap_or(1).max(1);
         }
     }
+    let mut queued = false;
     if mouse_mode {
         let _ = tx.send(CtrlReq::SendMouse(client_id));
     } else if hex_mode {
@@ -698,6 +701,7 @@ fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Res
             for _ in 0..repeat_count {
                 let _ = tx.send(CtrlReq::SendBytes(bytes.clone()));
             }
+            queued = true;
         }
     } else if has_x {
         // send-keys -X copy-mode-command
@@ -757,8 +761,9 @@ fn send_keys_requests(args: &[&str], tx: &TargetedSender, client_id: u64) -> Res
                 let _ = tx.send(CtrlReq::SendKeys(keys.clone(), effective_literal));
             }
         }
+        queued = true;
     }
-    Ok(())
+    Ok(queued)
 }
 
 /// Try to decode a single `send`/`send-keys` command into the literal byte
@@ -1773,6 +1778,25 @@ pub(crate) fn run_shell_output_text(out: &std::process::Output) -> String {
         text.push_str(&stderr_text);
     }
     text
+}
+
+/// How long the one-shot path waits for the pane writer to answer for the
+/// input it queued.  A child that does not read its input stalls the writer;
+/// past this the command is acked as before, since it has not failed.  It
+/// stays under the CLI's 2 s barrier read (session::send_control).
+const INPUT_RESULT_WAIT: Duration = Duration::from_millis(1500);
+
+/// Ask the server loop whether the input `cmd` queued reached its pane, and
+/// write an `ERROR:` line for the CLI when a pipe write failed.
+fn report_failed_input(tx: &TargetedSender<'_>, out: &mut ReplyStream, cmd: &str) {
+    let (rtx, rrx) = mpsc::channel::<bool>();
+    if tx.send(CtrlReq::InputResult(rtx)).is_err() {
+        return;
+    }
+    if let Ok(false) = rrx.recv_timeout(INPUT_RESULT_WAIT) {
+        let _ = write!(out, "ERROR: {cmd}: pane input failed\n");
+        let _ = out.flush();
+    }
 }
 
 /// Handle a single TCP connection from a client.
@@ -3427,6 +3451,19 @@ match cmd {
         if let Some(encoded) = args.get(0) {
             if let Some(decoded) = base64_decode(encoded) {
                 let _ = tx.send(CtrlReq::SendPaste(decoded));
+                if !persistent {
+                    report_failed_input(tx, &mut write_stream, "send-paste");
+                }
+            }
+        }
+    }
+    "feed-pane" => {
+        // Bytes become pane OUTPUT — the parser the client's screen is
+        // drawn from — not child input (tenax #2710). Carried by
+        // TargetedSender like every request on this connection.
+        if let Some(encoded) = args.get(0) {
+            if let Some(decoded) = base64_decode(encoded) {
+                let _ = tx.send(CtrlReq::FeedPaneOutput(decoded.into_bytes()));
             }
         }
     }
@@ -3677,11 +3714,13 @@ match cmd {
     "toggle-sync" => { let _ = tx.send(CtrlReq::ToggleSync); }
     "set-pane-title" => { let title = args.join(" "); let _ = tx.send(CtrlReq::SetPaneTitle(title)); }
     "send-keys" | "send" => {
-        if let Err(e) = send_keys_requests(&args, tx, client_id) {
-            if !persistent {
+        match send_keys_requests(&args, tx, client_id) {
+            Err(e) if !persistent => {
                 let _ = writeln!(write_stream, "ERROR: {}", e);
                 let _ = write_stream.flush();
             }
+            Ok(true) if !persistent => report_failed_input(tx, &mut write_stream, "send-keys"),
+            _ => {}
         }
     }
     "select-pane" | "selectp" if sp_input_toggle => {
@@ -4005,13 +4044,17 @@ match cmd {
         }
         let (rtx, rrx) = mpsc::channel::<Option<String>>();
         let _ = tx.send(CtrlReq::PasteBuffer(pb_args, rtx));
-        if let Ok(Some(msg)) = rrx.recv() {
-            if persistent {
-                let _ = tx.send(CtrlReq::ShowTextPopup("paste-buffer".to_string(), format!("ERROR: {}", msg)));
-            } else {
-                let _ = write!(write_stream, "ERROR: {}\n", msg);
-                let _ = write_stream.flush();
+        match rrx.recv() {
+            Ok(Some(msg)) => {
+                if persistent {
+                    let _ = tx.send(CtrlReq::ShowTextPopup("paste-buffer".to_string(), format!("ERROR: {}", msg)));
+                } else {
+                    let _ = write!(write_stream, "ERROR: {}\n", msg);
+                    let _ = write_stream.flush();
+                }
             }
+            Ok(None) if !persistent => report_failed_input(tx, &mut write_stream, "paste-buffer"),
+            _ => {}
         }
     }
     "list-buffers" | "lsb" => {
@@ -6834,7 +6877,7 @@ fn dispatch_control_command(
             // `command timed out` / %error (issue #799); every merged
             // `send -l` took that branch too.
             match send_keys_requests(args, tx, client_id) {
-                Ok(()) => { let _ = resp_tx.send(String::new()); }
+                Ok(_) => { let _ = resp_tx.send(String::new()); }
                 Err(e) => { let _ = resp_tx.send(format!("\u{0001}ERR\u{0001}{}", e)); }
             }
             true
@@ -8248,3 +8291,11 @@ mod tests_issue813_cc_buffers_cmdlist;
 #[cfg(test)]
 #[path = "../../tests-rs/test_set_hook_quoted_command.rs"]
 mod tests_set_hook_quoted_command;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_send_keys_input_result.rs"]
+mod tests_send_keys_input_result;
+
+#[cfg(test)]
+#[path = "../../tests-rs/test_command_list_runs_whole.rs"]
+mod tests_command_list_runs_whole;

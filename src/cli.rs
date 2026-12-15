@@ -129,6 +129,7 @@ const ARGS_TEMPLATES: &[(&str, &str, &str)] = &[
     ("choose-window",         "",           "F:f:K:kNO:rt:yZ"),
     ("server-info",           "info",       ""),
     ("send-paste",            "",           "t:"),
+    ("feed-pane",             "",           "t:"),
 ];
 
 /// Value-taking flags psmux adds to a command that tmux's template does not
@@ -494,14 +495,19 @@ pub fn validate_command_line_flags<S: AsRef<str>>(tokens: &[S]) -> Result<(), St
 /// Without it a hand-written parser has to keep its own list of value-taking
 /// flags, and the flag it forgets turns its value into a positional argument.
 pub fn flag_takes_value(command: &str, flag: char) -> bool {
+    command_flag_value(command, flag) != FlagValue::None
+}
+
+/// How `-<flag>` takes a value for `command`: its tmux template, then the
+/// flags psmux adds on top.
+fn command_flag_value(command: &str, flag: char) -> FlagValue {
     let Some(template) = args_template(command) else {
-        return false;
+        return FlagValue::None;
     };
-    let kind = match flag_value_kind(template, flag) {
+    match flag_value_kind(template, flag) {
         FlagValue::None => flag_value_kind(psmux_extra_flags(command), flag),
         kind => kind,
-    };
-    kind != FlagValue::None
+    }
 }
 
 /// The first operand of `command` in `args` (the tokens after the command
@@ -1119,11 +1125,24 @@ pub fn command_list_runs_alone(command: &str) -> bool {
     )
 }
 
+/// How a command list reads `-<flag>`: as the command's template says,
+/// except that a -t the template lacks still takes a value, the way main.rs
+/// reads any -t to route a lone command.
+fn command_list_flag_value(command: &str, flag: char) -> FlagValue {
+    let kind = command_flag_value(command, flag);
+    let in_template = args_template(command).is_some_and(|t| t.contains(flag));
+    if kind == FlagValue::None && flag == 't' && !in_template {
+        return FlagValue::Required;
+    }
+    kind
+}
+
 /// The values a command's `-t` and `-s` flags name, spelled apart (`-t x`),
 /// attached (`-tx`) or ending a cluster (`-dt x`). Scanning stops at `--`.
 /// Reading too much is harmless: the caller only uses these to decide that a
 /// command must be routed on its own.
 pub fn command_list_target_values(command: &[String]) -> Vec<String> {
+    let name = command.first().map(String::as_str).unwrap_or("");
     let mut values = Vec::new();
     let mut i = 1;
     while i < command.len() {
@@ -1132,16 +1151,28 @@ pub fn command_list_target_values(command: &[String]) -> Vec<String> {
             break;
         }
         if let Some(letters) = arg.strip_prefix('-') {
-            if let Some(at) = letters.find(|c| c == 't' || c == 's') {
-                let rest = &letters[at + 1..];
-                if rest.is_empty() {
-                    if let Some(value) = command.get(i + 1) {
-                        values.push(value.clone());
-                    }
-                    i += 1;
-                } else {
-                    values.push(rest.to_string());
+            // getopt: each letter of the cluster in turn; the first one that
+            // takes a value (per the command's template) takes the rest of
+            // the cluster, or the next argument. `show-options -sv` has no
+            // value at all: its -s is the server flag.
+            for (at, flag) in letters.char_indices() {
+                let kind = command_list_flag_value(name, flag);
+                if kind == FlagValue::None {
+                    continue;
                 }
+                let rest = &letters[at + flag.len_utf8()..];
+                let value = if !rest.is_empty() {
+                    Some(rest.to_string())
+                } else if kind == FlagValue::Required {
+                    i += 1;
+                    command.get(i).cloned()
+                } else {
+                    None
+                };
+                if matches!(flag, 't' | 's') {
+                    values.extend(value);
+                }
+                break;
             }
         }
         i += 1;

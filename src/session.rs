@@ -514,6 +514,7 @@ pub fn remove_session_pid_file(port_file_base: &str) {
 /// spawn-race duplicate or a registry wipe leaves behind. Body is the same
 /// `pid:creation_filetime` as the `.pid` sentinel so a reused PID cannot
 /// inherit a dead process's claim.
+#[cfg(windows)]
 pub fn write_server_marker(pid: u32) {
     let dir = crate::paths::server_marker_dir();
     if std::fs::create_dir_all(&dir).is_err() {
@@ -525,6 +526,15 @@ pub fn write_server_marker(pid: u32) {
         format_pid_file_contents(pid, creation),
     );
 }
+
+/// tenax #2804: off Windows the marker can never be honoured — the only
+/// consumers (`read_owned_server_pids` feeding `select_orphan_pids` /
+/// `terminate_server_pid`) are stubbed no-ops, and with no
+/// `process_creation_time` every body reads `pid:0` anyway. Each dead
+/// standby still wrote one, so a churning warm pool littered
+/// `servers\<pid>` files ~1/min for the server's whole life.
+#[cfg(not(windows))]
+pub fn write_server_marker(_pid: u32) {}
 
 /// Server processes `psmux_dir` claims, as `pid -> recorded creation filetime`.
 ///
@@ -588,7 +598,7 @@ fn cleanup_stale_port_files_in(psmux_dir: &Path) {
 /// Registry file extensions that only ever exist as satellites of a `.port`
 /// entry. Anything else in the data dir (`next_session_id`, its `.lock`, debug
 /// logs, the `instances/` and `servers/` subdirectories) is never touched.
-const ORPHAN_REGISTRY_EXTS: &[&str] = &["sid", "key", "pid", "spawnlock", "act", "held"];
+const ORPHAN_REGISTRY_EXTS: &[&str] = &["sid", "key", "pid", "spawnlock", "spawnat", "act", "held"];
 
 /// How long a `.port`-less registry file must sit untouched before it is
 /// considered abandoned (issue #530).
@@ -1732,7 +1742,7 @@ fn reap_orphaned_servers_in(psmux_dir: &Path) {
 /// up after itself". A lingering marker is harmless in the meantime — it names
 /// either a dead PID or, after reuse, a process whose creation time no longer
 /// matches, and neither can authorise a kill.
-fn prune_stale_server_markers(
+pub(crate) fn prune_stale_server_markers(
     psmux_dir: &Path,
     owned_pids: &std::collections::HashMap<u32, Option<u64>>,
 ) {
@@ -2792,6 +2802,17 @@ pub fn remove_session_registry(base: &str) {
 }
 
 pub fn send_control(line: String) -> io::Result<()> {
+    send_control_barrier(line, false)
+}
+
+/// `send_control` for a command whose effect the caller must be able to
+/// trust: an unanswered barrier is an error, not an ack. A paste buffer
+/// the server never confirmed may still land after the caller gave up.
+pub fn send_control_confirmed(line: String) -> io::Result<()> {
+    send_control_barrier(line, true)
+}
+
+fn send_control_barrier(line: String, confirmed: bool) -> io::Result<()> {
     let mut target = env::var("PSMUX_TARGET_SESSION").ok().unwrap_or_else(|| "default".to_string());
     if env::var("PSMUX_ROUTE_DEBUG").is_ok() {
         eprintln!("[route] send_control target={:?} full={:?} argv={:?} line={:?}",
@@ -2839,15 +2860,35 @@ pub fn send_control(line: String) -> io::Result<()> {
     // Read to EOF (bounded by the read timeout): blocks until the server has
     // processed the barrier — i.e. the command has executed — or the connection
     // closes / times out.
+    match drain_barrier(&mut stream) {
+        // Only a confirmed command fails on an `ERROR:` line; the others
+        // never read the reply and keep acking as before.
+        Err(e) if !confirmed && matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::Other) => Ok(()),
+        r => r,
+    }
+}
+
+/// Read the server's reply to EOF. A read that times out is a `TimedOut`
+/// error: the barrier did not come back, so the command is not known to
+/// have run. An `ERROR:` line in the reply is an `Other` error carrying
+/// its text. A connection the server tore down is an ack.
+pub(crate) fn drain_barrier(stream: &mut std::net::TcpStream) -> io::Result<()> {
     let mut buf = [0u8; 256];
+    let mut reply = Vec::new();
     loop {
-        match std::io::Read::read(&mut stream, &mut buf) {
+        match std::io::Read::read(stream, &mut buf) {
             Ok(0) => break,
-            Ok(_) => continue,
+            Ok(n) => reply.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err(io::Error::new(ErrorKind::TimedOut, "server did not confirm the command"));
+            }
             Err(_) => break,
         }
     }
-    Ok(())
+    match String::from_utf8_lossy(&reply).lines().find_map(|l| l.strip_prefix("ERROR: ")) {
+        Some(why) => Err(io::Error::new(ErrorKind::Other, why.to_string())),
+        None => Ok(()),
+    }
 }
 
 pub fn send_control_with_response(line: String) -> io::Result<String> {
@@ -3271,7 +3312,7 @@ pub fn resolve_default_session_name() -> Option<String> {
     // `.psmuxrc` is a home-relative config file, not part of the data dir, so it
     // stays under home_dir(); `pmuxrc` and the port files live in the data dir.
     let home = crate::paths::home_dir();
-    let candidates = [format!("{}\\.psmuxrc", home), format!("{}\\pmuxrc", crate::paths::psmux_dir())];
+    let candidates = [crate::paths::join_parts(&[&home, ".psmuxrc"]), crate::paths::sep_join(&crate::paths::psmux_dir(), "pmuxrc")];
     for cfg in candidates.iter() {
         if let Ok(text) = std::fs::read_to_string(cfg) {
             let line = text.lines().find(|l| !l.trim().is_empty())?;
@@ -3520,3 +3561,7 @@ mod tests_issue809_registry_reply;
 #[cfg(test)]
 #[path = "../tests-rs/test_switch_client_last_namespace.rs"]
 mod tests_switch_client_last_namespace;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_barrier_timeout.rs"]
+mod tests_barrier_timeout;

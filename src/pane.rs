@@ -48,6 +48,14 @@ struct QueuedPaneWriter {
     /// discarded instead of being written to a pane that no longer exists,
     /// the way tmux frees a closing pane's bufferevent with its pending output.
     closed: Arc<AtomicBool>,
+    /// Set by the writer thread when a write to the pane's input pipe has
+    /// failed.  Later writes and pastes are refused from then on, so a
+    /// caller learns its input will not reach the child instead of an ack.
+    broken: Arc<AtomicBool>,
+}
+
+fn broken_pane() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pane input pipe is broken")
 }
 
 impl Drop for QueuedPaneWriter {
@@ -60,6 +68,9 @@ impl std::io::Write for QueuedPaneWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
+        }
+        if self.broken.load(Ordering::Acquire) {
+            return Err(broken_pane());
         }
         self.tx.send(PaneInput::Bytes(buf.to_vec())).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pane writer thread exited")
@@ -74,9 +85,23 @@ impl std::io::Write for QueuedPaneWriter {
 
 impl PaneInputSink for QueuedPaneWriter {
     fn queue_inject_paste(&mut self, job: InjectPaste) -> Result<(), InjectPaste> {
+        if self.broken.load(Ordering::Acquire) {
+            return Err(job);
+        }
         self.tx.send(PaneInput::InjectPaste(job)).map_err(|e| match e.0 {
             PaneInput::InjectPaste(job) => job,
-            PaneInput::Bytes(_) => unreachable!("sent an InjectPaste"),
+            _ => unreachable!("sent an InjectPaste"),
+        })
+    }
+
+    fn queue_mark(&mut self, reply: std::sync::mpsc::Sender<bool>) -> Result<(), std::sync::mpsc::Sender<bool>> {
+        if self.broken.load(Ordering::Acquire) {
+            let _ = reply.send(false);
+            return Ok(());
+        }
+        self.tx.send(PaneInput::Mark(reply)).map_err(|e| match e.0 {
+            PaneInput::Mark(reply) => reply,
+            _ => unreachable!("sent a Mark"),
         })
     }
 }
@@ -91,6 +116,9 @@ pub(crate) enum PaneInput {
     /// (`WriteConsoleInputW`), the route `input::choose_paste_route` picks
     /// where conhost strips the paste markers from the pipe (issue #684).
     InjectPaste(InjectPaste),
+    /// Answers, once every item queued before it was handled, whether all
+    /// of their pipe writes reached the pane (false once one failed).
+    Mark(std::sync::mpsc::Sender<bool>),
 }
 
 /// A bracketed paste waiting on a pane's queue to be injected into the pane
@@ -120,6 +148,13 @@ pub trait PaneInputSink: std::io::Write + Send {
     /// writer cannot carry it (or its thread is gone).
     fn queue_inject_paste(&mut self, job: InjectPaste) -> Result<(), InjectPaste> {
         Err(job)
+    }
+
+    /// Queue `reply` behind everything already written; the writer answers
+    /// it as [`PaneInput::Mark`] does.  Returns it when this writer cannot
+    /// say (or its thread is gone).
+    fn queue_mark(&mut self, reply: std::sync::mpsc::Sender<bool>) -> Result<(), std::sync::mpsc::Sender<bool>> {
+        Err(reply)
     }
 }
 
@@ -306,10 +341,11 @@ pub(crate) fn spawn_pane_write_queue_with(
     let (tx, rx) = std::sync::mpsc::channel::<PaneInput>();
     let closed = Arc::new(AtomicBool::new(false));
     let closed_rx = closed.clone();
+    let broken = Arc::new(AtomicBool::new(false));
+    let broken_tx = broken.clone();
     let _ = std::thread::Builder::new()
         .name("pane-writer".to_string())
         .spawn(move || {
-            let mut broken = false;
             // An item taken while coalescing that is not bytes: it is next.
             let mut next: Option<PaneInput> = None;
             loop {
@@ -335,15 +371,18 @@ pub(crate) fn spawn_pane_write_queue_with(
                                 Err(_) => break,
                             }
                         }
-                        if broken || closed_rx.load(Ordering::Acquire) {
+                        if broken_tx.load(Ordering::Acquire) || closed_rx.load(Ordering::Acquire) {
                             continue;
                         }
                         if inner.write_all(&buf).is_err() {
-                            broken = true;
+                            broken_tx.store(true, Ordering::Release);
                             continue;
                         }
                         let _ = inner.flush();
                         crate::pty_trace::mark("w", 0, &buf);
+                    }
+                    PaneInput::Mark(reply) => {
+                        let _ = reply.send(!broken_tx.load(Ordering::Acquire) && !closed_rx.load(Ordering::Acquire));
                     }
                     PaneInput::InjectPaste(job) => {
                         if closed_rx.load(Ordering::Acquire) {
@@ -367,17 +406,17 @@ pub(crate) fn spawn_pane_write_queue_with(
                                 r.consumed, job.text.len() + 12
                             ),
                         );
-                        if broken {
+                        if broken_tx.load(Ordering::Acquire) {
                             continue;
                         }
                         if !crate::input::write_paste_remainder(&mut *inner, &job.text, r.consumed, job.normalize) {
-                            broken = true;
+                            broken_tx.store(true, Ordering::Release);
                         }
                     }
                 }
             }
         });
-    Box::new(QueuedPaneWriter { tx, closed })
+    Box::new(QueuedPaneWriter { tx, closed, broken })
 }
 
 /// Cached resolved shell path to avoid repeated `which::which()` PATH scans.
@@ -3631,7 +3670,7 @@ pub fn batch_command_line(script: &str, args: &[String]) -> String {
 ///
 /// We accept all DECSCUSR cursor shape values (0-6) from child processes.
 /// Value 0 resets to default, 1-2 = block, 3-4 = underline, 5-6 = bar.
-fn scan_cursor_shape(data: &[u8]) -> Option<u8> {
+pub(crate) fn scan_cursor_shape(data: &[u8]) -> Option<u8> {
     let mut last_shape: Option<u8> = None;
     let mut i = 0;
     while i < data.len() {
@@ -3657,7 +3696,7 @@ fn scan_cursor_shape(data: &[u8]) -> Option<u8> {
 }
 
 /// Returns true if `data` contains the RMCUP sequence (ESC[?1049l).
-fn scan_rmcup(data: &[u8]) -> bool {
+pub(crate) fn scan_rmcup(data: &[u8]) -> bool {
     const RMCUP: &[u8] = b"\x1b[?1049l";
     data.windows(RMCUP.len()).any(|w| w == RMCUP)
 }
@@ -3796,9 +3835,41 @@ impl SyncGate {
 /// ConPTY children (e.g. pwsh) emit this at startup and after session events
 /// such as lock/unlock.  The host must respond with ESC[row;colR or the
 /// child blocks indefinitely.
-fn scan_cpr_query(data: &[u8]) -> bool {
+pub(crate) fn scan_cpr_query(data: &[u8]) -> bool {
     const CPR: &[u8] = b"\x1b[6n";
     data.contains(&0x1b) && data.windows(CPR.len()).any(|w| w == CPR)
+}
+
+/// Feed `data` through the pane's live parser as if the child had emitted
+/// it — output-direction injection, the psmux counterpart of writing bytes
+/// to a real pty's slave side (tenax #2710). `#{pane_tty}` is a compat label
+/// with no file behind it, so a caller that needs the mux to process escape
+/// output — the host's stuck-alt Fix writing RMCUP — goes through `feed-pane`
+/// here instead of open(2). The child never sees the bytes.
+///
+/// Scans run BEFORE the parse and bumps run after it, in the reader loop's
+/// order: cursor shape and RMCUP land on `cursor_shape`, a CPR query still
+/// sets the reply pendings, then the version bump + server wake every batch
+/// ends with. Feeds `live_term` when copy mode froze `term`, the same parser
+/// `#{alternate_on}` reads once the snapshot lifts.
+pub(crate) fn feed_pane_output(pane: &Pane, data: &[u8]) {
+    if let Some(shape) = scan_cursor_shape(data) {
+        pane.cursor_shape.store(shape, Ordering::Release);
+    }
+    if scan_rmcup(data) {
+        pane.cursor_shape.store(0, Ordering::Release);
+    }
+    if scan_cpr_query(data) {
+        pane.cpr_pending.store(true, Ordering::Release);
+        crate::types::CPR_DATA_PENDING.store(true, Ordering::Release);
+    }
+    let parser = pane.live_term.as_ref().unwrap_or(&pane.term);
+    if let Ok(mut p) = parser.lock() {
+        p.process(data);
+    }
+    pane.data_version.fetch_add(1, Ordering::Release);
+    crate::types::PTY_DATA_READY.store(true, Ordering::Release);
+    crate::types::wake_server_loop();
 }
 
 /// Issue #597: the terminal name and version psmux reports for XTVERSION
@@ -4929,3 +5000,7 @@ mod tests_issue712_bash_quote_strip;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue794_argv_metachars.rs"]
 mod test_issue794_argv_metachars;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_feed_pane.rs"]
+mod test_feed_pane;

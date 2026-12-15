@@ -3405,7 +3405,8 @@ pub(crate) fn write_paste_remainder(writer: &mut dyn std::io::Write, text: &str,
 fn write_paste_parts(writer: &mut dyn std::io::Write, open: &[u8], text: &[u8], close: &[u8], normalize: bool) -> bool {
     // Append to the slice, handing each full slice to the writer.  False once
     // a write fails, which means the pane writer thread is gone (the pane is
-    // closing) and the rest of the paste has nowhere to go.
+    // closing) or its input pipe broke, and the rest of the paste has nowhere
+    // to go.
     fn push(writer: &mut dyn std::io::Write, slice: &mut Vec<u8>, mut bytes: &[u8]) -> bool {
         while !bytes.is_empty() {
             let take = (PASTE_SLICE - slice.len()).min(bytes.len());
@@ -3639,6 +3640,26 @@ pub fn send_bytes_to_active(app: &mut AppState, bytes: &[u8]) -> io::Result<()> 
     Ok(())
 }
 
+/// feed-pane: `bytes` enter the active pane's terminal parser as OUTPUT,
+/// as if its child had emitted them — the counterpart to
+/// `send_bytes_to_active`'s input direction (tenax #2710). A targeted
+/// request reaches here with its pane focused, so "active" is the target.
+/// `sync_input` does not broadcast: one feed lands on one pane, the way a
+/// real child's output lands on its own parser.
+pub fn feed_output_to_active(app: &mut AppState, bytes: &[u8]) -> io::Result<()> {
+    let win = &mut app.windows[app.active_idx];
+    if let Some(fi) = win.floating_focus {
+        if let Some(fp) = win.floating.get_mut(fi) {
+            crate::pane::feed_pane_output(&fp.pane, bytes);
+            return Ok(());
+        }
+    }
+    if let Some(p) = active_pane_mut(&mut win.root, &win.active_path) {
+        crate::pane::feed_pane_output(p, bytes);
+    }
+    Ok(())
+}
+
 pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
     // In clock mode, any input exits back to passthrough
     if matches!(app.mode, Mode::ClockMode) {
@@ -3821,6 +3842,42 @@ pub fn send_text_to_active(app: &mut AppState, text: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether send-keys input went somewhere with no single pane writer to ask:
+/// a mode or overlay took it, or sync input broadcast it.  `names_pane`:
+/// the request named a window or pane, which sends its keys past a popup,
+/// menu or confirm prompt to that pane (#828).
+pub(crate) fn input_has_no_single_writer(mode: &Mode, sync_input: bool, names_pane: bool) -> bool {
+    let overlay = matches!(mode, Mode::PopupMode { .. } | Mode::ConfirmMode { .. } | Mode::MenuMode { .. });
+    let overlay_took_it = overlay && !names_pane;
+    mode.in_copy() || overlay_took_it || matches!(mode, Mode::ClockMode | Mode::PaneChooser { .. }) || sync_input
+}
+
+/// Answer `reply` with whether the input queued so far reached the pane
+/// `send_text_to_active` writes to.  The writer answers on its own thread,
+/// so the server loop never waits.  Input a mode or popup takes, and sync
+/// input, has no single writer to ask: those answer true, as before.
+pub fn queue_input_result(app: &mut AppState, reply: std::sync::mpsc::Sender<bool>, names_pane: bool) {
+    if input_has_no_single_writer(&app.mode, app.sync_input, names_pane) {
+        let _ = reply.send(true);
+        return;
+    }
+    let win = &mut app.windows[app.active_idx];
+    let pane = match win.floating_focus.and_then(|fi| win.floating.get_mut(fi)) {
+        Some(fp) => Some(&mut fp.pane),
+        None => active_pane_mut(&mut win.root, &win.active_path),
+    };
+    match pane {
+        Some(p) => {
+            if let Err(reply) = p.writer.queue_mark(reply) {
+                let _ = reply.send(true);
+            }
+        }
+        None => {
+            let _ = reply.send(true);
+        }
+    }
 }
 
 /// Dispatch a single character as a copy-mode action.
