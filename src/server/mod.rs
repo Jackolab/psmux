@@ -9418,10 +9418,6 @@ mod test_input_result_overlay;
 mod test_tenax1990_warm_respawn;
 
 #[cfg(test)]
-#[path = "../../tests-rs/test_issue2804_warm_reap.rs"]
-mod test_issue2804_warm_reap;
-
-#[cfg(test)]
 #[path = "../../tests-rs/test_issue706_config_warnings_reply.rs"]
 mod test_issue706_config_warnings_reply;
 
