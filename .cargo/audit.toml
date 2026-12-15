@@ -1,0 +1,9 @@
+# RUSTSEC-2026-0543: chrono is unmaintained. The advisory is informational and
+# lists no vulnerability. The only replacement on offer is the sad-chrono fork,
+# about 4,000 lines of third-party code that would ship in every Windows
+# install. Keeping chrono 0.4.45 is the smaller risk until psmux moves to jiff
+# (Jackolab/tenax#11547).
+# Expires 2027-03-15: remove this entry by then, and the strict audit fails on
+# chrono again.
+[advisories]
+ignore = ["RUSTSEC-2026-0543"]
