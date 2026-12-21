@@ -2892,7 +2892,7 @@ pub(crate) fn drain_barrier(stream: &mut std::net::TcpStream) -> io::Result<()> 
 }
 
 pub fn send_control_with_response(line: String) -> io::Result<String> {
-    send_control_with_response_bounded(line, Some(Duration::from_millis(3000)))
+    send_control_with_response_bounded(line, Some(Duration::from_millis(3000)), true)
 }
 
 /// [`send_control_with_response`] for a command whose reply comes only once
@@ -2905,10 +2905,18 @@ pub fn send_control_with_response(line: String) -> io::Result<String> {
 /// server was still running the first: a duplicate session, a run-shell body
 /// run twice (#734 follow up). The connect stays bounded.
 pub fn send_control_with_response_wait(line: String) -> io::Result<String> {
-    send_control_with_response_bounded(line, None)
+    send_control_with_response_bounded(line, None, true)
 }
 
-fn send_control_with_response_bounded(line: String, read_timeout: Option<Duration>) -> io::Result<String> {
+/// A request whose reply comes when the server has one, however long that takes
+/// (`wait-for`): no read timeout, and the write side stays open so the server can
+/// tell this client is still there (a dead one's socket reads EOF); the server
+/// closes the connection when it replies, and its exit ends the read.
+pub fn send_control_until_reply(line: String) -> io::Result<String> {
+    send_control_with_response_bounded(line, None, false)
+}
+
+fn send_control_with_response_bounded(line: String, read_timeout: Option<Duration>, half_close: bool) -> io::Result<String> {
     let mut target = env::var("PSMUX_TARGET_SESSION").ok().unwrap_or_else(|| "default".to_string());
     if env::var("PSMUX_ROUTE_DEBUG").is_ok() {
         eprintln!("[route] send_control_with_response target={:?} full={:?} argv={:?} line={:?}",
@@ -2925,7 +2933,7 @@ fn send_control_with_response_bounded(line: String, read_timeout: Option<Duratio
     let path = crate::paths::port_file(&target);
     let port = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u16>().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::Other, format!("no server running on session '{}'", target)))?.clone();
     let session_key = read_session_key(&target).unwrap_or_default();
-    exchange_on_port(port, &session_key, full_target.as_deref(), &line, read_timeout)
+    exchange(port, &session_key, full_target.as_deref(), &line, read_timeout, half_close)
 }
 
 /// One request to the server on `port` and its whole reply: AUTH, an optional
@@ -2943,6 +2951,19 @@ pub fn exchange_on_port(
     full_target: Option<&str>,
     line: &str,
     read_timeout: Option<Duration>,
+) -> io::Result<String> {
+    exchange(port, session_key, full_target, line, read_timeout, true)
+}
+
+/// [`exchange_on_port`], with the half-close optional: a `wait-for` client
+/// keeps its write side open so the server can tell it is still there.
+pub(crate) fn exchange(
+    port: u16,
+    session_key: &str,
+    full_target: Option<&str>,
+    line: &str,
+    read_timeout: Option<Duration>,
+    half_close: bool,
 ) -> io::Result<String> {
     // Bounded connect: against a saturated listen backlog, a bare connect()
     // fails only after the ~21s Windows SYN-retransmit and surfaces as the
@@ -2962,7 +2983,9 @@ pub fn exchange_on_port(
     // Half-close so the server sees EOF after our request and closes the socket
     // once the reply is complete — giving a definitive Ok(0) end-of-response
     // instead of relying on an idle-gap timeout to guess the reply is done.
-    let _ = stream.shutdown(std::net::Shutdown::Write);
+    if half_close {
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+    }
     let mut buf = Vec::new();
     let mut temp = [0u8; 4096];
     let mut timed_out = false;

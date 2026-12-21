@@ -1799,6 +1799,34 @@ fn report_failed_input(tx: &TargetedSender<'_>, out: &mut ReplyStream, cmd: &str
     }
 }
 
+/// Watch a one-shot `wait-for` client. It keeps its write side open and sends
+/// nothing more, so EOF, a reset or an abort means it died: the watcher marks it
+/// gone, which a signal then skips, and wakes its connection so that ends at once.
+/// Nothing else reads this socket: the connection closes after the wait.
+fn watch_waiter(stream: &TcpStream, wake: mpsc::Sender<()>) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    let mut watched = stream.try_clone().ok()?;
+    clear_inherit(&watched);
+    // The connection reads nothing more from this socket, so its read timeout
+    // would only wake the watcher for nothing.
+    let _ = watched.set_read_timeout(None);
+    let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = gone.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        loop {
+            match std::io::Read::read(&mut watched, &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+        }
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = wake.send(());
+    });
+    Some(gone)
+}
+
 /// Handle a single TCP connection from a client.
 /// Parses auth, optional TARGET/PERSISTENT flags, then dispatches commands
 /// to the main server event loop via the `tx` channel.
@@ -2163,7 +2191,7 @@ if control_echo || control_noecho {
     {
         let mut ws = write_lock.lock().unwrap();
         if control_noecho {
-            let init_ts = chrono::Utc::now().timestamp();
+            let init_ts = jiff::Timestamp::now().as_second();
             // DCS opener (no newline) immediately followed by %begin, sent
             // as one write: the bytes are the same, only the send count drops.
             let _ = write!(ws, "\x1bP1000p%begin {0} 1 0\n%end {0} 1 0\n", init_ts);
@@ -2242,7 +2270,7 @@ if control_echo || control_noecho {
             });
             if let Some(name) = unknown {
                 cmd_counter += 1;
-                let ts = chrono::Utc::now().timestamp();
+                let ts = jiff::Timestamp::now().as_second();
                 let mut out = String::new();
                 if control_echo {
                     out.push_str(stripped);
@@ -2269,7 +2297,7 @@ if control_echo || control_noecho {
         if trimmed.is_empty() { continue; }
 
         cmd_counter += 1;
-        let ts = chrono::Utc::now().timestamp();
+        let ts = jiff::Timestamp::now().as_second();
 
         // A send merged into the one before it: its keys went out with that
         // write, and it answers its own empty block like any send (#799).
@@ -5735,7 +5763,23 @@ match cmd {
             else if signal { WaitForOp::Signal }
             else if unlock { WaitForOp::Unlock }
             else { WaitForOp::Wait };
-        let _ = tx.send(CtrlReq::WaitFor(channel, op));
+        if matches!(op, WaitForOp::Wait) {
+            // The client's reply waits for the signal.
+            let (wtx, wrx) = mpsc::channel::<()>();
+            let one_shot = !persistent && pending_chain.is_empty();
+            let gone = if one_shot { watch_waiter(write_stream.socket(), wtx.clone()) } else { None };
+            let _ = tx.send(CtrlReq::WaitFor(channel, op, Some(crate::types::Waiter { reply: wtx, gone })));
+            let _ = wrx.recv();
+            if one_shot {
+                // The client keeps its write side open while it waits: close both
+                // sides here, which also ends the watcher's read.
+                let _ = write_stream.flush();
+                let _ = write_stream.socket().shutdown(std::net::Shutdown::Both);
+                break;
+            }
+        } else {
+            let _ = tx.send(CtrlReq::WaitFor(channel, op, None));
+        }
     }
     "display-menu" | "menu" => {
         let mut x_pos: Option<i16> = None;
@@ -7867,7 +7911,14 @@ fn dispatch_control_command(
                      else if args.iter().any(|a| *a == "-S") { WaitForOp::Signal }
                      else { WaitForOp::Wait };
             if let Some(channel) = args.iter().find(|a| !a.starts_with('-')) {
-                let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op));
+                if matches!(op, WaitForOp::Wait) {
+                    let (wtx, wrx) = mpsc::channel::<()>();
+                    let waiter = crate::types::Waiter { reply: wtx, gone: None };
+                    let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op, Some(waiter)));
+                    let _ = wrx.recv();
+                } else {
+                    let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op, None));
+                }
             }
             let _ = resp_tx.send(String::new());
             true

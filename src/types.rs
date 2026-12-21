@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crossterm::event::{KeyCode, KeyModifiers};
 use portable_pty::MasterPty;
 use ratatui::prelude::Rect;
-use chrono::Local;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -1371,7 +1370,22 @@ pub struct PipePaneState {
 /// Wait-for channel state
 pub struct WaitChannel {
     pub locked: bool,
-    pub waiters: Vec<mpsc::Sender<()>>,
+    /// A signal that came with no waiter, latched for the next wait (tmux's `woken`).
+    pub woken: bool,
+    pub waiters: Vec<Waiter>,
+}
+
+/// A client blocked in `wait-for`: its reply, and, for a one-shot CLI client, a
+/// flag its connection sets when the client goes away, so a signal skips it.
+pub struct Waiter {
+    pub reply: mpsc::Sender<()>,
+    pub gone: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Waiter {
+    pub fn is_gone(&self) -> bool {
+        self.gone.as_ref().map_or(false, |g| g.load(std::sync::atomic::Ordering::SeqCst))
+    }
 }
 
 pub enum Mode {
@@ -1779,7 +1793,7 @@ pub struct AppState {
     /// The command lines waiting for their prompt (no `-b`), by request id:
     /// each gets its reply when the prompt closes, as tmux's client waits.
     pub prompt_waiters: Vec<(u64, std::sync::mpsc::Sender<String>)>,
-    pub created_at: chrono::DateTime<Local>,
+    pub created_at: jiff::ZonedDateTime,
     pub next_win_id: usize,
     pub next_pane_id: usize,
     /// Pane ids already auto-healed once by `@heal-crashed-panes`. A pane is
@@ -3171,7 +3185,7 @@ impl AppState {
             prompt_request: None,
             prompt_request_seq: 0,
             prompt_waiters: Vec::new(),
-            created_at: Local::now(),
+            created_at: jiff::ZonedDateTime::now(),
             next_win_id: 1,
             next_pane_id: 1,
             healed_pane_ids: std::collections::HashSet::new(),
@@ -4338,7 +4352,8 @@ pub enum CtrlReq {
     /// client's socket — its `-L` namespace, or the default one — and then this
     /// one. `true` is `-a`, the psmux-only sweep of every namespace (#649).
     KillServerScoped(bool),
-    WaitFor(String, WaitForOp),
+    /// A plain wait carries the sender its client blocks on until the channel is signalled.
+    WaitFor(String, WaitForOp, Option<Waiter>),
     DisplayMenu(String, Option<i16>, Option<i16>),
     DisplayMenuDirect(Menu),
     /// Parsed `display-popup` arguments and whether the popup closes when its

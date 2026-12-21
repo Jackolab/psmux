@@ -3927,7 +3927,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         String::new()
                     };
                     let windows = app.windows.len();
-                    let created = app.created_at.format("%a %b %e %H:%M:%S %Y");
+                    let created = crate::format::ctime_at(&app.created_at);
                     let line = format!("{}: {} windows (created {}){}{}\n", app.session_name, windows, created, group, attached);
                     let _ = resp.send(line);
                 }
@@ -5575,7 +5575,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     // Warm server's created_at is the warm process start time, not the
                     // user's session-creation time — reset on claim or list-sessions /
                     // session_created / uptime would report the warm pool's age.
-                    app.created_at = chrono::Local::now();
+                    app.created_at = jiff::ZonedDateTime::now();
                     // Same reason for the status-interval phase: the warm server skips
                     // the timer (see should_run_status_interval_timer), so its last-fire
                     // stamp is the warm start time — reset it so a claimed session fires
@@ -7921,35 +7921,43 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 CtrlReq::KillServer => {
                     shutdown_this_server(&mut app);
                 }
-                CtrlReq::WaitFor(channel, op) => {
+                CtrlReq::WaitFor(channel, op, reply) => {
+                    let entry = app.wait_channels.entry(channel).or_insert_with(|| WaitChannel {
+                        locked: false,
+                        woken: false,
+                        waiters: Vec::new(),
+                    });
                     match op {
-                        WaitForOp::Lock => {
-                            let entry = app.wait_channels.entry(channel).or_insert_with(|| WaitChannel {
-                                locked: false,
-                                waiters: Vec::new(),
-                            });
-                            entry.locked = true;
-                        }
+                        WaitForOp::Lock => entry.locked = true,
                         WaitForOp::Unlock => {
-                            if let Some(ch) = app.wait_channels.get_mut(&channel) {
-                                ch.locked = false;
-                                for waiter in ch.waiters.drain(..) {
-                                    let _ = waiter.send(());
-                                }
+                            entry.locked = false;
+                            for waiter in entry.waiters.drain(..) {
+                                let _ = waiter.reply.send(());
                             }
                         }
                         WaitForOp::Signal => {
-                            if let Some(ch) = app.wait_channels.get_mut(&channel) {
-                                for waiter in ch.waiters.drain(..) {
-                                    let _ = waiter.send(());
+                            // A waiter whose client went away cannot take the signal:
+                            // latch it unless some live waiter did.
+                            let mut taken = false;
+                            for waiter in entry.waiters.drain(..) {
+                                if !waiter.is_gone() {
+                                    taken |= waiter.reply.send(()).is_ok();
                                 }
+                            }
+                            if !taken {
+                                entry.woken = true;
                             }
                         }
                         WaitForOp::Wait => {
-                            app.wait_channels.entry(channel).or_insert_with(|| WaitChannel {
-                                locked: false,
-                                waiters: Vec::new(),
-                            });
+                            if let Some(waiter) = reply {
+                                entry.waiters.retain(|w| !w.is_gone());
+                                if entry.woken {
+                                    entry.woken = false;
+                                    let _ = waiter.reply.send(());
+                                } else {
+                                    entry.waiters.push(waiter);
+                                }
+                            }
                         }
                     }
                 }
@@ -8177,7 +8185,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         std::process::id(),
                         app.session_name,
                         app.windows.len(),
-                        (chrono::Local::now() - app.created_at).num_seconds(),
+                        (jiff::Timestamp::now().as_second() - app.created_at.timestamp().as_second()),
                         {
                             crate::paths::port_file(&app.port_file_base())
                         }
