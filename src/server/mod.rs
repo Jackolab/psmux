@@ -7932,7 +7932,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         WaitForOp::Unlock => {
                             entry.locked = false;
                             for waiter in entry.waiters.drain(..) {
-                                let _ = waiter.send(());
+                                let _ = waiter.reply.send(());
                             }
                         }
                         WaitForOp::Signal => {
@@ -7940,19 +7940,22 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                             // latch it unless some live waiter did.
                             let mut taken = false;
                             for waiter in entry.waiters.drain(..) {
-                                taken |= waiter.send(()).is_ok();
+                                if !waiter.is_gone() {
+                                    taken |= waiter.reply.send(()).is_ok();
+                                }
                             }
                             if !taken {
                                 entry.woken = true;
                             }
                         }
                         WaitForOp::Wait => {
-                            if let Some(reply) = reply {
+                            if let Some(waiter) = reply {
+                                entry.waiters.retain(|w| !w.is_gone());
                                 if entry.woken {
                                     entry.woken = false;
-                                    let _ = reply.send(());
+                                    let _ = waiter.reply.send(());
                                 } else {
-                                    entry.waiters.push(reply);
+                                    entry.waiters.push(waiter);
                                 }
                             }
                         }

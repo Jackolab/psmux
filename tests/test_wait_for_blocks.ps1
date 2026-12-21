@@ -45,6 +45,21 @@ $done4 = $w4.WaitForExit(10000)
 "$Tag d: waiter-was-blocked=$deadAlive later-wait-got-the-signal=$done4"
 if (-not ($deadAlive -and $done4)) { $script:failed++ }
 if (-not $done4) { $w4.Kill() }
+# e: a killed waiter beside a live one: the signal wakes the live one and is not
+#    kept for later, so the next wait blocks
+$deadE = Start-Waiter 'chE'
+$deadEAlive = -not $deadE.WaitForExit(1000)
+$deadE.Kill(); $deadE.WaitForExit(10000) | Out-Null
+$liveE = Start-Waiter 'chE'
+$liveEAlive = -not $liveE.WaitForExit(1000)
+& $Exe -L $L wait-for -S chE | Out-Null
+$liveEDone = $liveE.WaitForExit(10000)
+$nextE = Start-Waiter 'chE'
+$nextEBlocks = -not $nextE.WaitForExit(1500)
+"$Tag e: dead-was-blocked=$deadEAlive live-was-blocked=$liveEAlive live-got-the-signal=$liveEDone next-wait-blocks=$nextEBlocks"
+if (-not ($deadEAlive -and $liveEAlive -and $liveEDone -and $nextEBlocks)) { $script:failed++ }
+if (-not $liveEDone) { $liveE.Kill() }
+if (-not $nextE.HasExited) { $nextE.Kill() }
 # c: the server's exit releases a waiter
 $w3 = Start-Waiter 'chC'
 $alive3 = -not $w3.WaitForExit(1000)

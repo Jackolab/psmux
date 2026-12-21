@@ -1372,7 +1372,20 @@ pub struct WaitChannel {
     pub locked: bool,
     /// A signal that came with no waiter, latched for the next wait (tmux's `woken`).
     pub woken: bool,
-    pub waiters: Vec<mpsc::Sender<()>>,
+    pub waiters: Vec<Waiter>,
+}
+
+/// A client blocked in `wait-for`: its reply, and, for a one-shot CLI client, a
+/// flag its connection sets when the client goes away, so a signal skips it.
+pub struct Waiter {
+    pub reply: mpsc::Sender<()>,
+    pub gone: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Waiter {
+    pub fn is_gone(&self) -> bool {
+        self.gone.as_ref().map_or(false, |g| g.load(std::sync::atomic::Ordering::SeqCst))
+    }
 }
 
 pub enum Mode {
@@ -4340,7 +4353,7 @@ pub enum CtrlReq {
     /// one. `true` is `-a`, the psmux-only sweep of every namespace (#649).
     KillServerScoped(bool),
     /// A plain wait carries the sender its client blocks on until the channel is signalled.
-    WaitFor(String, WaitForOp, Option<mpsc::Sender<()>>),
+    WaitFor(String, WaitForOp, Option<Waiter>),
     DisplayMenu(String, Option<i16>, Option<i16>),
     DisplayMenuDirect(Menu),
     /// Parsed `display-popup` arguments and whether the popup closes when its

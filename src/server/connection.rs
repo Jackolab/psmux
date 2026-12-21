@@ -1799,17 +1799,32 @@ fn report_failed_input(tx: &TargetedSender<'_>, out: &mut ReplyStream, cmd: &str
     }
 }
 
-/// Whether a waiting client is gone. A `wait-for` client keeps its write side
-/// open and sends nothing more, so EOF, a reset or an abort means it died.
-fn client_gone(stream: &TcpStream) -> bool {
-    let _ = stream.set_nonblocking(true);
-    let mut byte = [0u8; 1];
-    let gone = match stream.peek(&mut byte) {
-        Ok(n) => n == 0,
-        Err(e) => e.kind() != io::ErrorKind::WouldBlock,
-    };
-    let _ = stream.set_nonblocking(false);
-    gone
+/// Watch a one-shot `wait-for` client. It keeps its write side open and sends
+/// nothing more, so EOF, a reset or an abort means it died: the watcher marks it
+/// gone, which a signal then skips, and wakes its connection so that ends at once.
+/// Nothing else reads this socket: the connection closes after the wait.
+fn watch_waiter(stream: &TcpStream, wake: mpsc::Sender<()>) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {
+    let mut watched = stream.try_clone().ok()?;
+    clear_inherit(&watched);
+    // The connection reads nothing more from this socket, so its read timeout
+    // would only wake the watcher for nothing.
+    let _ = watched.set_read_timeout(None);
+    let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = gone.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        loop {
+            match std::io::Read::read(&mut watched, &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(_) => break,
+            }
+        }
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = wake.send(());
+    });
+    Some(gone)
 }
 
 /// Handle a single TCP connection from a client.
@@ -5749,15 +5764,19 @@ match cmd {
             else if unlock { WaitForOp::Unlock }
             else { WaitForOp::Wait };
         if matches!(op, WaitForOp::Wait) {
-            // The client's reply waits for the signal; a server that exits drops the sender.
+            // The client's reply waits for the signal.
             let (wtx, wrx) = mpsc::channel::<()>();
-            let _ = tx.send(CtrlReq::WaitFor(channel.clone(), op, Some(wtx)));
-            if wrx.recv().is_ok() && client_gone(write_stream.socket()) {
-                // The client left while it waited, so it cannot take the signal: pass it on.
-                let _ = tx.send(CtrlReq::WaitFor(channel, WaitForOp::Signal, None));
+            let one_shot = !persistent && pending_chain.is_empty();
+            let gone = if one_shot { watch_waiter(write_stream.socket(), wtx.clone()) } else { None };
+            let _ = tx.send(CtrlReq::WaitFor(channel, op, Some(crate::types::Waiter { reply: wtx, gone })));
+            let _ = wrx.recv();
+            if one_shot {
+                // The client keeps its write side open while it waits: close both
+                // sides here, which also ends the watcher's read.
+                let _ = write_stream.flush();
+                let _ = write_stream.socket().shutdown(std::net::Shutdown::Both);
+                break;
             }
-            // The client keeps its write side open while it waits: close here.
-            if !persistent && pending_chain.is_empty() { break; }
         } else {
             let _ = tx.send(CtrlReq::WaitFor(channel, op, None));
         }
@@ -7894,7 +7913,8 @@ fn dispatch_control_command(
             if let Some(channel) = args.iter().find(|a| !a.starts_with('-')) {
                 if matches!(op, WaitForOp::Wait) {
                     let (wtx, wrx) = mpsc::channel::<()>();
-                    let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op, Some(wtx)));
+                    let waiter = crate::types::Waiter { reply: wtx, gone: None };
+                    let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op, Some(waiter)));
                     let _ = wrx.recv();
                 } else {
                     let _ = tx.send(CtrlReq::WaitFor(channel.to_string(), op, None));
