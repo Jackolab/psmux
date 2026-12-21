@@ -2933,7 +2933,7 @@ fn send_control_with_response_bounded(line: String, read_timeout: Option<Duratio
     let path = crate::paths::port_file(&target);
     let port = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u16>().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::Other, format!("no server running on session '{}'", target)))?.clone();
     let session_key = read_session_key(&target).unwrap_or_default();
-    exchange_on_port(port, &session_key, full_target.as_deref(), &line, read_timeout)
+    exchange(port, &session_key, full_target.as_deref(), &line, read_timeout, half_close)
 }
 
 /// One request to the server on `port` and its whole reply: AUTH, an optional
@@ -2951,6 +2951,19 @@ pub fn exchange_on_port(
     full_target: Option<&str>,
     line: &str,
     read_timeout: Option<Duration>,
+) -> io::Result<String> {
+    exchange(port, session_key, full_target, line, read_timeout, true)
+}
+
+/// [`exchange_on_port`], with the half-close optional: a `wait-for` client
+/// keeps its write side open so the server can tell it is still there.
+fn exchange(
+    port: u16,
+    session_key: &str,
+    full_target: Option<&str>,
+    line: &str,
+    read_timeout: Option<Duration>,
+    half_close: bool,
 ) -> io::Result<String> {
     // Bounded connect: against a saturated listen backlog, a bare connect()
     // fails only after the ~21s Windows SYN-retransmit and surfaces as the
