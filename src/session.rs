@@ -2957,7 +2957,7 @@ pub fn exchange_on_port(
 
 /// [`exchange_on_port`], with the half-close optional: a `wait-for` client
 /// keeps its write side open so the server can tell it is still there.
-fn exchange(
+pub(crate) fn exchange(
     port: u16,
     session_key: &str,
     full_target: Option<&str>,

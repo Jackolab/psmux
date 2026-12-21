@@ -60,6 +60,21 @@ $nextEBlocks = -not $nextE.WaitForExit(1500)
 if (-not ($deadEAlive -and $liveEAlive -and $liveEDone -and $nextEBlocks)) { $script:failed++ }
 if (-not $liveEDone) { $liveE.Kill() }
 if (-not $nextE.HasExited) { $nextE.Kill() }
+# f: a wait-for in a sourced file blocks the file until signalled
+$srcF = Join-Path $home2 'wait-f.conf'
+Set-Content -LiteralPath $srcF -Value @('wait-for chF', 'set -g @fdone 1')
+$psiF = [System.Diagnostics.ProcessStartInfo]::new($Exe)
+foreach ($a in '-L', $L, 'source-file', $srcF) { $psiF.ArgumentList.Add($a) }
+$psiF.UseShellExecute = $false; $psiF.CreateNoWindow = $true
+$srcProc = [System.Diagnostics.Process]::Start($psiF)
+$srcBlocked = -not $srcProc.WaitForExit(1500)
+$before = (& $Exe -L $L show-options -gqv '@fdone' | Out-String).Trim()
+& $Exe -L $L wait-for -S chF | Out-Null
+$srcDone = $srcProc.WaitForExit(10000)
+$after = (& $Exe -L $L show-options -gqv '@fdone' | Out-String).Trim()
+"$Tag f: source-blocked=$srcBlocked set-before-signal='$before' source-returned=$srcDone set-after='$after'"
+if (-not ($srcBlocked -and $before -eq '' -and $srcDone -and $after -eq '1')) { $script:failed++ }
+if (-not $srcDone) { $srcProc.Kill() }
 # c: the server's exit releases a waiter
 $w3 = Start-Waiter 'chC'
 $alive3 = -not $w3.WaitForExit(1000)

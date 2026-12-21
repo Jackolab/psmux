@@ -42,7 +42,10 @@ struct ServerIo {
 
 impl SourceJobIo for ServerIo {
     fn run_command(&mut self, line: &str) -> std::io::Result<String> {
-        crate::session::exchange_on_port(self.port, &self.key, None, &format!("{}\n", line), None)
+        // A plain wait-for keeps the write side open, as the CLI's does: the
+        // server takes a waiter whose socket reads EOF for one that went away.
+        let half_close = !is_plain_wait(line);
+        crate::session::exchange(self.port, &self.key, None, &format!("{}\n", line), None, half_close)
     }
 
     fn replay(&mut self, item: DeferredConfigLine) -> Option<SourceReplayResult> {
@@ -50,6 +53,12 @@ impl SourceJobIo for ServerIo {
         self.tx.send(CtrlReq::SourceReplay(item, rtx)).ok()?;
         rrx.recv().ok()
     }
+}
+
+/// Whether a command line is a `wait-for` that waits (no -S, -L or -U).
+fn is_plain_wait(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next() == Some("wait-for") && words.all(|w| !matches!(w, "-S" | "-L" | "-U"))
 }
 
 /// A warning for a deferred line, `file:line: message` as warn_config writes
