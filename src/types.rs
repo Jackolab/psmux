@@ -2395,6 +2395,22 @@ impl AppState {
         self.is_warm_server() && !self.exit_empty
     }
 
+    /// The pids of this session's pane programs, floating panes included. A
+    /// pane kept after its program ended (`remain-on-exit`) has none.
+    pub fn pane_pids(&self) -> impl Iterator<Item = u32> {
+        let mut pids = Vec::new();
+        let mut add = |p: &Pane| {
+            if !p.dead {
+                pids.extend(p.child_pid);
+            }
+        };
+        for w in &self.windows {
+            crate::tree::for_each_pane(&w.root, &mut add);
+            w.floating.iter().for_each(|f| add(&f.pane));
+        }
+        pids.into_iter()
+    }
+
     /// Whether the end of the last window ends this server. In tmux it
     /// destroys the session, and `exit-empty off` keeps the server for the
     /// next one. Here a server holds one session, and only a held standby
