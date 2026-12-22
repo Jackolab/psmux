@@ -79,6 +79,7 @@ pub(crate) fn sync_held_marker(app: &AppState) {
 /// attached client's namespace-wide kill (which fans out to its peers first,
 /// then lands here) — so the shutdown sequence cannot drift between them.
 fn shutdown_this_server(app: &mut AppState) -> ! {
+    crate::server_end::note(crate::server_end::Reason::KillServer);
     crate::warm_trace!(
         "shutdown: pooled spares={} inflight={} pending={:?}",
         app.warm_pane.len(),
@@ -1866,6 +1867,7 @@ fn move_window_request(
 }
 
 fn rekey_session_guard(guard: &mut Option<crate::platform::SessionMutex>, new_base: &str) {
+    crate::server_end::set_base(new_base);
     *guard = None; // drop releases + closes the old name's mutex
     *guard = crate::platform::acquire_session_mutex(new_base);
     if guard.is_none() {
@@ -2326,8 +2328,16 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     // and clean up port/key files so stale entries do not linger (issue #204).
     let panic_session_name = session_name.clone();
     let panic_socket_name = socket_name.clone();
+    let server_loop = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        // Remove port/key files to prevent stale entries after a panic
+        // First: the unwinding closes the panes, and the note says whether
+        // one still ran.
+        if let Some(data) = crate::paths::psmux_dir_opt() {
+            crate::server_end::on_panic(
+                std::thread::current().id() == server_loop,
+                std::path::Path::new(&data),
+            );
+        }
         let base = if let Some(ref sn) = panic_socket_name {
             format!("{}__{}", sn, panic_session_name)
         } else {
@@ -2339,11 +2349,6 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
             &base,
             &format!("{info}\n\nBacktrace:\n{bt}"),
         );
-        let _ = std::fs::remove_file(crate::paths::port_file(&base));
-        let _ = std::fs::remove_file(crate::paths::key_file(&base));
-        let _ = std::fs::remove_file(crate::paths::sid_file(&base));
-        let _ = std::fs::remove_file(crate::paths::pid_file(&base));
-        let _ = std::fs::remove_file(crate::paths::activity_file(&base));
     }));
     // A pane's Ctrl+C belongs to the pane, not to whatever launched psmux: drop
     // an inherited "ignore Ctrl+C" bit before a single pane shell, warm spare or
@@ -2437,6 +2442,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     };
 
     crate::startup_trace::mark("srv.mutex");
+    crate::server_end::set_base(&app.port_file_base());
+    crate::server_end::sweep();
 
     // Bind the control listener BEFORE loading config so that run-shell
     // commands spawned by load_config can connect back to the server.
@@ -3997,6 +4004,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         }
                         hook_event = Some("client-detached");
                         if app.attached_clients == 0 && app.destroy_unattached {
+                            crate::server_end::note(crate::server_end::Reason::DestroyUnattached);
                             if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
                             let regpath = crate::paths::port_file(&app.port_file_base());
                             let keypath = crate::paths::key_file(&app.port_file_base());
@@ -5370,6 +5378,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                 }
                 CtrlReq::KillSession => {
+                    crate::server_end::note(crate::server_end::Reason::KillSession);
                     // Fire session-closed hook before cleanup
                     if let Some(cmds) = app.hooks.get("session-closed") { let cmds = cmds.clone(); for cmd in &cmds { let _ = execute_command_string(&mut app, cmd); } }
                     // A pane joined into another session belongs to that
@@ -7332,6 +7341,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     });
                     hook_event = Some("client-detached");
                     if app.attached_clients == 0 && app.destroy_unattached {
+                        crate::server_end::note(crate::server_end::Reason::DestroyUnattached);
                         if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
                         let regpath = crate::paths::port_file(&app.port_file_base());
                         let keypath = crate::paths::key_file(&app.port_file_base());
@@ -7430,6 +7440,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         hook_event = Some("client-detached");
                     }
                     if app.attached_clients == 0 && app.destroy_unattached {
+                        crate::server_end::note(crate::server_end::Reason::DestroyUnattached);
                         if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
                         let regpath = crate::paths::port_file(&app.port_file_base());
                         let keypath = crate::paths::key_file(&app.port_file_base());
@@ -7484,6 +7495,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         hook_event = Some("client-detached");
                     }
                     if app.attached_clients == 0 && app.destroy_unattached {
+                        crate::server_end::note(crate::server_end::Reason::DestroyUnattached);
                         if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
                         let regpath = crate::paths::port_file(&app.port_file_base());
                         let keypath = crate::paths::key_file(&app.port_file_base());
@@ -9329,7 +9341,12 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
             // Windows a pane exit removed, and any the hooks above made or
             // closed, outside any request (#811).
             control::sync_window_changes(&mut app);
-            if app.exit_empty && all_empty && !app.forwarded_panes.is_empty() {
+            let ends = all_empty && app.ends_with_last_window();
+            if ends {
+                crate::server_end::note(crate::server_end::Reason::LastWindow);
+            }
+            crate::server_end::set_shells(app.pane_pids());
+            if ends && !app.forwarded_panes.is_empty() {
                 // The session's last pane went, and one of them went into
                 // another session through join-pane. In tmux the session is
                 // destroyed and that pane lives on in its new session; here
@@ -9337,7 +9354,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 warm_debug(&format!("EXIT_EMPTY for session '{}' while hosting {} forwarded pane(s) -> forward host", app.session_name, app.forwarded_panes.len()));
                 crate::cross_session_server::become_forward_host(&mut app, session_guard.take());
             }
-            if app.exit_empty && all_empty {
+            if ends {
                 warm_debug(&format!("EXIT_EMPTY firing for session '{}' (all panes empty/dead) -> removing port file + process::exit", app.session_name));
                 // Notify CC clients that the session is ending so iTerm2
                 // closes the native window cleanly (same path as KillServer).

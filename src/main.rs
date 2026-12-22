@@ -32,6 +32,7 @@ mod util;
 mod format;
 mod help;
 mod server;
+mod server_end;
 mod preview;
 mod client;
 mod ssh_input;
