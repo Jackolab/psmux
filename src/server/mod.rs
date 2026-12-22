@@ -9329,7 +9329,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
             // Windows a pane exit removed, and any the hooks above made or
             // closed, outside any request (#811).
             control::sync_window_changes(&mut app);
-            if app.exit_empty && all_empty && !app.forwarded_panes.is_empty() {
+            let ends = all_empty && app.ends_with_last_window();
+            if ends && !app.forwarded_panes.is_empty() {
                 // The session's last pane went, and one of them went into
                 // another session through join-pane. In tmux the session is
                 // destroyed and that pane lives on in its new session; here
@@ -9337,7 +9338,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 warm_debug(&format!("EXIT_EMPTY for session '{}' while hosting {} forwarded pane(s) -> forward host", app.session_name, app.forwarded_panes.len()));
                 crate::cross_session_server::become_forward_host(&mut app, session_guard.take());
             }
-            if app.exit_empty && all_empty {
+            if ends {
                 warm_debug(&format!("EXIT_EMPTY firing for session '{}' (all panes empty/dead) -> removing port file + process::exit", app.session_name));
                 // Notify CC clients that the session is ending so iTerm2
                 // closes the native window cleanly (same path as KillServer).

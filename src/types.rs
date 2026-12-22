@@ -2395,6 +2395,16 @@ impl AppState {
         self.is_warm_server() && !self.exit_empty
     }
 
+    /// Whether the end of the last window ends this server. In tmux it
+    /// destroys the session, and `exit-empty off` keeps the server for the
+    /// next one. Here a server holds one session, and only a held standby
+    /// can stand for a server without one: any other that stayed was listed
+    /// as a session with no window, and panicked on the first use of the
+    /// current one.
+    pub fn ends_with_last_window(&self) -> bool {
+        self.exit_empty || !self.is_warm_server()
+    }
+
     /// Whether this server should run the periodic `status-interval` timer,
     /// which fires user `status-interval` hooks and re-renders the status line
     /// so time formats (`%H:%M:%S`, `%r`, ...) stay current.
