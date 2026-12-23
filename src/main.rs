@@ -414,6 +414,18 @@ fn attach_target_base(ns: Option<&str>, target: &str) -> String {
     crate::session::namespaced_session_base(ns, &session)
 }
 
+/// The `-t` the server gets for TARGET, which names `session`.
+fn server_target(command: &str, target: &str, session: &str, window_or_pane_command: bool) -> String {
+    if !target.starts_with('$') {
+        return target.to_string();
+    }
+    match target.find(':') {
+        Some(colon_pos) => format!("{}{}", session, &target[colon_pos..]),
+        None if window_or_pane_command => format!("{}:", session),
+        None => session.to_string(),
+    }
+}
+
 fn cli_validate_window_pane_target(ns: Option<&str>) {
     let full = match std::env::var("PSMUX_TARGET_FULL") {
         Ok(f) if !f.is_empty() => f,
@@ -1390,17 +1402,8 @@ fn run_main() -> io::Result<()> {
                 .is_some_and(|i| crate::commands::in_server_target_kind(&args[i]).is_some()
                     || crate::cli::window_target_command(&args[i])
                     || matches!(args[i].as_str(), "unlink-window" | "unlinkw" | "link-window" | "linkw"));
-            let resolved_full = if target.starts_with('$') {
-                if let Some(colon_pos) = target.find(':') {
-                    format!("{}{}", session, &target[colon_pos..])
-                } else if window_or_pane_command {
-                    format!("{}:", session)
-                } else {
-                    session.clone()
-                }
-            } else {
-                target.to_string()
-            };
+            let command = command_index.map_or("", |i| args[i].as_str());
+            let resolved_full = server_target(command, &target, &session, window_or_pane_command);
             env::set_var("PSMUX_TARGET_FULL", &resolved_full);
             // Apply -L namespace prefix for port file lookup. A `$N` id has
             // already been resolved to the on disk name, which carries the
@@ -7083,6 +7086,10 @@ mod feed_pane_tests {
 #[cfg(test)]
 #[path = "../tests-rs/test_attach_namespaced_target.rs"]
 mod tests_attach_namespaced_target;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_exact_id_session_target.rs"]
+mod tests_exact_id_session_target;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue627_unqualified_targets.rs"]
