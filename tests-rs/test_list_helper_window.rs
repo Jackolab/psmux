@@ -208,12 +208,9 @@ fn a_list_run_without_a_console_shows_no_window() {
     let rig = Rig::new("none");
     let (_, out) = rig.list(DETACHED_PROCESS);
     let line = report(&out);
-    // Where Windows Terminal is the default terminal, it draws the window and
-    // the console itself holds a PseudoConsoleWindow.
-    assert!(
-        line.contains("shown=false") && !line.contains("PseudoConsoleWindow"),
-        "the helper opened a console window: {line}"
-    );
+    // No window at all, not only none in sight: a service's window station
+    // never shows one, and Windows Terminal may draw it for the console.
+    assert!(line.contains(" class=none "), "the helper opened a console window: {line}");
 }
 
 #[test]
