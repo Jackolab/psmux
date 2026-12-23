@@ -76,6 +76,10 @@ name = "test_issue639_wide_char_clear"
 path = "tests-rs/test_issue639_wide_char_clear.rs"
 
 [[test]]
+name = "test_list_helper_window"
+path = "tests-rs/test_list_helper_window.rs"
+
+[[test]]
 name = "test_codepoint_widths"
 path = "tests-rs/test_codepoint_widths.rs"
 
