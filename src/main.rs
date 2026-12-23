@@ -405,6 +405,15 @@ fn split_bare_window_id(full: &str) -> Option<(&str, Option<&str>)> {
     Some((win_part, pane_part.filter(|p| !p.is_empty())))
 }
 
+/// The registry base `attach-session -t TARGET` opens under `-L ns`. A `$N`
+/// id resolves to the on disk name, which already carries the namespace.
+fn attach_target_base(ns: Option<&str>, target: &str) -> String {
+    let session = crate::cli::parse_target(target)
+        .session
+        .unwrap_or_else(|| target.to_string());
+    crate::session::namespaced_session_base(ns, &session)
+}
+
 fn cli_validate_window_pane_target(ns: Option<&str>) {
     let full = match std::env::var("PSMUX_TARGET_FULL") {
         Ok(f) if !f.is_empty() => f,
@@ -425,7 +434,7 @@ fn cli_validate_window_pane_target(ns: Option<&str>) {
     // So the refusal is scoped to the case the report was actually about: the
     // routed session does NOT hold the id, several others do, and resolving
     // would fall back to picking one by recency.
-    if full.starts_with('%') {
+    if full.strip_prefix('%').is_some_and(|n| n.parse::<usize>().is_ok()) {
         if let UnqualifiedId::Unknown = cli_resolve_unqualified_id(ns, &full, "pane") {
             if cli_pane_id_exists(&full) == Some(false) {
                 eprintln!("psmux: can't find pane: {}", full);
@@ -1927,16 +1936,7 @@ fn run_main() -> io::Result<()> {
                     .iter()
                     .position(|a| a == "-t")
                     .and_then(|i| args.get(i + 1))
-                    .map(|target| {
-                        let session = crate::cli::parse_target(target)
-                            .session
-                            .unwrap_or_else(|| target.clone());
-                        if let Some(ref l) = l_socket_name {
-                            format!("{}__{}", l, session)
-                        } else {
-                            session
-                        }
-                    })
+                    .map(|target| attach_target_base(l_socket_name.as_deref(), target))
                     .or_else(|| {
                         // Accept positional argument as target session name
                         // (e.g. "psmux attach work" without -t flag)
@@ -7079,6 +7079,10 @@ mod feed_pane_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests-rs/test_attach_namespaced_target.rs"]
+mod tests_attach_namespaced_target;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue627_unqualified_targets.rs"]

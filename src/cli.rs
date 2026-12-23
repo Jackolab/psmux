@@ -1822,11 +1822,12 @@ pub fn parse_target(target: &str) -> ParsedTarget {
     // Strip leading '=' prefix (tmux exact-match semantics)
     let target = strip_exact_match_prefix(target);
     
-    if target.starts_with('%') {
-        if let Ok(pid) = target[1..].parse::<usize>() {
-            result.pane = Some(pid);
-            result.pane_is_id = true;
-        }
+    // Only a number makes `%` or `@` an id. `%23work` and `@dev:` are session
+    // names: read as a broken id they named no session, and the command went
+    // to the most recent one.
+    if let Some(pid) = target.strip_prefix('%').and_then(|s| s.parse::<usize>().ok()) {
+        result.pane = Some(pid);
+        result.pane_is_id = true;
         return result;
     }
     if target.starts_with('@') {
@@ -1846,8 +1847,8 @@ pub fn parse_target(target: &str) -> ParsedTarget {
                     result.pane = Some(p);
                 }
             }
+            return result;
         }
-        return result;
     }
     // $N is a tmux session ID (e.g., "$0"). Resolve it to the actual
     // session name by looking up the .sid file that maps this ID.
@@ -2344,6 +2345,10 @@ mod tests_issue635_dangling_flag_value;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue497_selectwindow_id.rs"]
 mod tests_issue497_selectwindow_id;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_id_like_session_names.rs"]
+mod tests_id_like_session_names;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue558_eq_prefix.rs"]
