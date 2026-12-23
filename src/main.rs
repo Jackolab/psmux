@@ -416,6 +416,11 @@ fn attach_target_base(ns: Option<&str>, target: &str) -> String {
 
 /// The `-t` the server gets for TARGET, which names `session`.
 fn server_target(command: &str, target: &str, session: &str, window_or_pane_command: bool) -> String {
+    let exact_id = target.strip_prefix("=$").is_some_and(|n| n.parse::<usize>().is_ok());
+    // The server compares this command's target with names only.
+    if exact_id && matches!(command, "kill-session" | "kill-ses") {
+        return session.to_string();
+    }
     if !target.starts_with('$') {
         return target.to_string();
     }
