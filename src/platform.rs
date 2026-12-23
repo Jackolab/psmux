@@ -50,6 +50,23 @@ impl HideWindowCommandExt for std::process::Command {
     }
 }
 
+/// Whether this process has a console, with or without a window.
+/// `GetConsoleWindow` cannot tell: it may be null in a pseudoconsole.
+#[cfg(windows)]
+pub fn has_console() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(process_list: *mut u32, count: u32) -> u32;
+    }
+    let mut pid = 0u32;
+    unsafe { GetConsoleProcessList(&mut pid, 1) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn has_console() -> bool {
+    true
+}
+
 // ---------------------------------------------------------------------------
 
 /// Escape a single argument for a Windows command line per Microsoft's

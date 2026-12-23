@@ -863,6 +863,13 @@ fn run_list_command_alone(list: &CommandList, command: &[String]) -> i32 {
             None => { child.env_remove(key); }
         }
     }
+    // Without a console here, Windows would open a new one for the child, in a
+    // window on the desktop. With one, the child shares it: an attach or a
+    // prompt needs it.
+    if !crate::platform::has_console() {
+        use crate::platform::HideWindowCommandExt;
+        child.hide_window();
+    }
     let _ = io::stdout().flush();
     match child.status() {
         Ok(status) => status.code().unwrap_or(1),
