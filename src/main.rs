@@ -591,6 +591,31 @@ fn probe_session_alive_inner(session_name: &str, connect_failure_means_alive: bo
     }
 }
 
+/// Sends `kill-session` until the session is gone, for `longest` at most, with a
+/// `pause` after each try. True when it is gone; its port file is then gone too.
+fn end_session(session_name: &str, was_alive: bool, longest: Duration, mut pause: impl FnMut()) -> bool {
+    let deadline = std::time::Instant::now() + longest;
+    let mut gone = !was_alive;
+    let mut refused = false;
+    while !gone {
+        match send_control("kill-session\n".to_string()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => { refused = true; break; }
+            Err(_) => {} // busy/timeout — keep trying until the deadline
+        }
+        pause();
+        if !probe_session_alive(session_name) { gone = true; break; }
+        if std::time::Instant::now() >= deadline { break; }
+    }
+    if gone || refused {
+        // Server is down (killed or actively refused) → remove the
+        // now-stale port file. (Idempotent: the server also removes
+        // its own on a clean exit.)
+        let _ = std::fs::remove_file(crate::paths::port_file(session_name));
+    }
+    gone || refused
+}
+
 /// Pick the key-name positional out of a `bind-key` / `unbind-key` argument
 /// list, skipping the subcommand itself and the flags that take a value.
 /// Returns None when there is no positional yet (the caller then leaves the
@@ -3739,7 +3764,6 @@ fn run_main() -> io::Result<()> {
                     eprintln!("psmux: can't find session: {}", shown);
                     std::process::exit(1);
                 }
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 let was_alive = probe_session_alive(&session_name);
                 if !was_alive && crate::session::registry_pid_anchor_alive(&session_name) != Some(true) {
                     // A registry with nobody behind it: the server went away and
@@ -3750,23 +3774,7 @@ fn run_main() -> io::Result<()> {
                     eprintln!("psmux: can't find session: {}", shown);
                     std::process::exit(1);
                 }
-                let mut gone = !was_alive;
-                let mut refused = false;
-                while !gone {
-                    match send_control("kill-session\n".to_string()) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => { refused = true; break; }
-                        Err(_) => {} // busy/timeout — keep trying until the deadline
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                    if !probe_session_alive(&session_name) { gone = true; break; }
-                    if std::time::Instant::now() >= deadline { break; }
-                }
-                if gone || refused {
-                    // Server is down (killed or actively refused) → remove the
-                    // now-stale port file. (Idempotent: the server also removes
-                    // its own on a clean exit.)
-                    let _ = std::fs::remove_file(&port_path);
+                if end_session(&session_name, was_alive, Duration::from_secs(5), || std::thread::sleep(Duration::from_millis(150))) {
                     return Ok(());
                 }
                 // Still alive after the deadline → genuine failure. Exit non-zero
@@ -7090,6 +7098,10 @@ mod feed_pane_tests {
 #[cfg(test)]
 #[path = "../tests-rs/test_issue627_unqualified_targets.rs"]
 mod tests_issue627_unqualified_targets;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_kill_same_name.rs"]
+mod tests_kill_same_name;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_ready_poll_backoff.rs"]
