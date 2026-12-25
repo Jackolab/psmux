@@ -566,11 +566,12 @@ fn probe_session_alive_inner(session_name: &str, connect_failure_means_alive: bo
         Some(p) => p,
         None => return false, // no port file → gone
     };
-    let addr: std::net::SocketAddr = match format!("127.0.0.1:{}", port).parse() {
-        Ok(a) => a,
-        Err(_) => return false,
-    };
     let key = read_session_key(session_name).unwrap_or_default();
+    probe_server_alive(port, &key, connect_failure_means_alive)
+}
+
+fn probe_server_alive(port: u16, key: &str, connect_failure_means_alive: bool) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
         Ok(mut s) => {
             let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
@@ -593,24 +594,31 @@ fn probe_session_alive_inner(session_name: &str, connect_failure_means_alive: bo
 
 /// Sends `kill-session` until the session is gone, for `longest` at most, with a
 /// `pause` after each try. True when it is gone; its port file is then gone too.
+///
+/// The close frees the name before this command sees it, and a new session may
+/// take the name in the pause. So the server is looked up once: each kill goes
+/// to that server, and the port file is removed only while it is that server's.
 fn end_session(session_name: &str, was_alive: bool, longest: Duration, mut pause: impl FnMut()) -> bool {
     let deadline = std::time::Instant::now() + longest;
+    let Some(server) = crate::session::RegisteredServer::read(session_name) else {
+        return true;
+    };
     let mut gone = !was_alive;
     let mut refused = false;
     while !gone {
-        match send_control("kill-session\n".to_string()) {
+        match server.send_control("kill-session\n".to_string()) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => { refused = true; break; }
             Err(_) => {} // busy/timeout — keep trying until the deadline
         }
         pause();
-        if !probe_session_alive(session_name) { gone = true; break; }
+        if !server.has_the_name() || !probe_server_alive(server.port(), server.key(), true) { gone = true; break; }
         if std::time::Instant::now() >= deadline { break; }
     }
-    if gone || refused {
+    if (gone || refused) && server.has_the_name() {
         // Server is down (killed or actively refused) → remove the
-        // now-stale port file. (Idempotent: the server also removes
-        // its own on a clean exit.)
+        // now-stale port file. (The server also removes its own on a
+        // clean exit.)
         let _ = std::fs::remove_file(crate::paths::port_file(session_name));
     }
     gone || refused

@@ -2805,6 +2805,43 @@ pub fn send_control(line: String) -> io::Result<()> {
     send_control_barrier(line, false)
 }
 
+/// One session server, as the registry files of its name describe it.
+pub struct RegisteredServer {
+    base: String,
+    port: u16,
+    key: String,
+}
+
+impl RegisteredServer {
+    /// The server that has the name `base` now.
+    pub fn read(base: &str) -> Option<RegisteredServer> {
+        let port = std::fs::read_to_string(crate::paths::port_file(base)).ok()?.trim().parse().ok()?;
+        let key = read_session_key(base).unwrap_or_default();
+        Some(RegisteredServer { base: base.to_string(), port, key })
+    }
+
+    /// True while the name is still this server's. A key file that could not
+    /// be read says nothing, so the port alone decides then.
+    pub fn has_the_name(&self) -> bool {
+        RegisteredServer::read(&self.base).is_some_and(|now| {
+            now.port == self.port && (now.key == self.key || now.key.is_empty() || self.key.is_empty())
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// `send_control` to this server, whoever has its name by now.
+    pub fn send_control(&self, line: String) -> io::Result<()> {
+        send_control_to(self.port, &self.key, line, false)
+    }
+}
+
 /// `send_control` for a command whose effect the caller must be able to
 /// trust: an unanswered barrier is an error, not an ack. A paste buffer
 /// the server never confirmed may still land after the caller gave up.
@@ -2826,10 +2863,14 @@ fn send_control_barrier(line: String, confirmed: bool) -> io::Result<()> {
         let ns = target.strip_suffix("____warm__").map(|s| s.to_string());
         target = resolve_last_session_name_ns(ns.as_deref()).unwrap_or_else(|| "default".to_string());
     }
-    let full_target = env::var("PSMUX_TARGET_FULL").ok();
     let path = crate::paths::port_file(&target);
     let port = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse::<u16>().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::Other, format!("no server running on session '{}'", target)))?.clone();
     let session_key = read_session_key(&target).unwrap_or_default();
+    send_control_to(port, &session_key, line, confirmed)
+}
+
+fn send_control_to(port: u16, session_key: &str, line: String, confirmed: bool) -> io::Result<()> {
+    let full_target = env::var("PSMUX_TARGET_FULL").ok();
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
     // 1s connect timeout: a busy-but-alive server must not be mistaken for a
     // dead one. The old 100ms falsely tripped callers' stale-port cleanup,
