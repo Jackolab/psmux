@@ -372,6 +372,13 @@ pub fn session_mutex_name(base: &str) -> String {
 /// the name, i.e. this is a duplicate cold-spawn that must exit.
 #[cfg(windows)]
 pub fn acquire_session_mutex(name: &str) -> Option<SessionMutex> {
+    wait_for_session_mutex(name, std::time::Duration::ZERO)
+}
+
+/// `acquire_session_mutex`, but waits up to `longest` for a live owner to let go.
+/// The wait is on the lock itself and ends the moment the owner drops it or dies.
+#[cfg(windows)]
+fn wait_for_session_mutex(name: &str, longest: std::time::Duration) -> Option<SessionMutex> {
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateMutexW(attrs: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> *mut std::ffi::c_void;
@@ -388,7 +395,7 @@ pub fn acquire_session_mutex(name: &str) -> Option<SessionMutex> {
         if h.is_null() {
             return Some(SessionMutex { handle: std::ptr::null_mut() }); // fail-open
         }
-        match WaitForSingleObject(h, 0) {
+        match WaitForSingleObject(h, longest.as_millis() as u32) {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Some(SessionMutex { handle: h }),
             WAIT_TIMEOUT => { CloseHandle(h as isize); None }
             _ => Some(SessionMutex { handle: h }), // unknown -> fail-open
@@ -458,16 +465,33 @@ fn session_closing_name(name: &str) -> Vec<u16> {
     session_mutex_name(name).replacen("psmux-session-", "psmux-closing-", 1).encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Takes the lock on `name` for a starting server.
+/// Takes the lock on `name` for a starting server. While the session that had
+/// the name closes, it waits for the end of that close.
+///
+/// The longest wait is KILL_SERVER_HOLD, which has to outlast a whole
+/// shutdown. The long part of a close is INFLIGHT_REAP_BUDGET, 4 s for shells
+/// caught in the middle of their start. The fixed pauses add 140 ms at most.
 #[cfg(windows)]
 pub fn claim_session_name(name: &str) -> NameClaim {
-    claim_session_name_with(name, || acquire_session_mutex(name))
+    claim_session_name_with(name, || wait_for_session_mutex(name, crate::warm_pane_sync::KILL_SERVER_HOLD))
 }
 
 /// `claim_session_name` with its wait for the lock as a parameter.
 #[cfg(windows)]
-pub(crate) fn claim_session_name_with(name: &str, _wait: impl FnOnce() -> Option<SessionMutex>) -> NameClaim {
-    acquire_session_mutex(name).map_or(NameClaim::Taken, NameClaim::Ours)
+pub(crate) fn claim_session_name_with(name: &str, wait: impl FnOnce() -> Option<SessionMutex>) -> NameClaim {
+    if let Some(lock) = acquire_session_mutex(name) {
+        return NameClaim::Ours(lock);
+    }
+    if !SessionClosing::is_announced(name) {
+        // The close may have ended between the two looks: then the lock is free now.
+        return acquire_session_mutex(name).map_or(NameClaim::Taken, NameClaim::Ours);
+    }
+    match wait() {
+        Some(lock) => NameClaim::Ours(lock),
+        None if SessionClosing::is_announced(name) => NameClaim::StillClosing,
+        // Another new session got the lock first.
+        None => NameClaim::Taken,
+    }
 }
 
 #[cfg(all(test, windows))]

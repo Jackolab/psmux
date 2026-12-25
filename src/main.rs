@@ -2685,15 +2685,20 @@ fn run_main() -> io::Result<()> {
                 crate::timer_res::set_high(false);
                 crate::startup_trace::mark(if ready { "cli.ready" } else { "cli.ready.failed" });
                 if !ready {
+                    let startup_error = crate::server::read_fresh_startup_error(attempt_start_epoch, &port_file_base);
+                    let closing = crate::server::still_closing_line(&name);
+                    if startup_error.as_ref().is_some_and(|(reason, _)| *reason == closing) {
+                        // A second try helps here, and no diagnostics do.
+                        eprintln!("psmux: {}", closing);
+                        std::process::exit(1);
+                    }
                     eprintln!("psmux: failed to create session '{}'", name);
                     // Issue #370: surface the real reason instead of leaving it
                     // buried in ~/.psmux/server-startup.log. The detached server
                     // records the concrete spawn failure (e.g. a bad
                     // default-shell path) there before exiting; echo it so the
                     // user isn't left guessing why their config "silently" failed.
-                    if let Some((reason, log_path)) =
-                        crate::server::read_fresh_startup_error(attempt_start_epoch, &port_file_base)
-                    {
+                    if let Some((reason, log_path)) = startup_error {
                         eprintln!("psmux: {}", reason);
                         eprintln!("psmux: full startup diagnostics in {}", log_path);
                     }
