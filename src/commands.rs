@@ -3591,6 +3591,8 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                 } else { false }
             } else { false };
 
+            #[allow(unused_mut)]
+            let mut server_pid: Option<u32> = None;
             if !claimed_warm {
                 // Cold path: spawn a background server process
                 let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
@@ -3626,7 +3628,7 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                     server_args.push(format!("{}={}", k, v));
                 }
                 #[cfg(windows)]
-                { let _ = crate::platform::spawn_server_hidden(&exe, &server_args); }
+                { server_pid = crate::platform::spawn_server_hidden(&exe, &server_args).ok(); }
                 #[cfg(not(windows))]
                 {
                     let mut cmd_proc = std::process::Command::new(&exe);
@@ -3638,15 +3640,7 @@ fn execute_command_string_single(app: &mut AppState, cmd: &str) -> io::Result<()
                 }
             }
 
-            // Wait for port file to appear (up to 5 seconds)
-            for _ in 0..500 {
-                if std::path::Path::new(&port_path).exists() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-
-            if std::path::Path::new(&port_path).exists() {
+            if crate::session::wait_for_port_file(&port_path, server_pid) {
                 if !detached {
                     // Switch to the new session
                     if let Some(port) = app.control_port {

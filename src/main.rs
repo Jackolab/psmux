@@ -6143,6 +6143,8 @@ fn run_main() -> io::Result<()> {
         }
 
 
+        #[allow(unused_mut)]
+        let mut started_pid: Option<u32> = None;
         if !warm_claimed && !server_already_alive {
             // Cold path: spawn a new background server
             let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
@@ -6158,7 +6160,7 @@ fn run_main() -> io::Result<()> {
                 server_args.push(l.clone());
             }
             #[cfg(windows)]
-            crate::platform::spawn_server_hidden(&exe, &server_args)?;
+            { started_pid = Some(crate::platform::spawn_server_hidden(&exe, &server_args)?); }
             #[cfg(not(windows))]
             {
                 let mut cmd = std::process::Command::new(&exe);
@@ -6174,12 +6176,7 @@ fn run_main() -> io::Result<()> {
         // cold spawn (server writes it on startup) AND a committed warm claim whose
         // rename of __warm__.port -> <session>.port may still be completing — so the
         // attach never races ahead of the rename (issue #136).
-        for _ in 0..500 {
-            if std::path::Path::new(&port_path).exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        crate::session::wait_for_port_file(&port_path, started_pid);
 
         // A bare `psmux` reaches the same TUI as `new-session` but through this
         // block, which had no config warning reporting at all, so the commonest

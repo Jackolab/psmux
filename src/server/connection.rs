@@ -6390,7 +6390,9 @@ match cmd {
                     server_args.push(format!("{}={}", k, v));
                 }
                 #[cfg(windows)]
-                { let _ = crate::platform::spawn_server_hidden(&exe, &server_args); }
+                let server_pid = crate::platform::spawn_server_hidden(&exe, &server_args).ok();
+                #[cfg(not(windows))]
+                let server_pid = None;
                 #[cfg(not(windows))]
                 {
                     let mut cmd_proc = std::process::Command::new(&exe);
@@ -6401,13 +6403,7 @@ match cmd {
                     let _ = cmd_proc.spawn();
                 }
 
-                // Wait for port file
-                for _ in 0..500 {
-                    if std::path::Path::new(&port_path).exists() { break; }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-
-                if std::path::Path::new(&port_path).exists() {
+                if crate::session::wait_for_port_file(&port_path, server_pid) {
                     if !detached {
                         // In-process follow-up to a new-session: nobody is waiting
                         // on a switch result here, the reply for this command has

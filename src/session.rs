@@ -2805,6 +2805,29 @@ pub fn send_control(line: String) -> io::Result<()> {
     send_control_barrier(line, false)
 }
 
+/// Waits until a session that was just started has its port file. `server` is
+/// the process that was started, where the caller knows it.
+pub fn wait_for_port_file(port_path: &str, server: Option<u32>) -> bool {
+    wait_for_port_file_with(
+        || Path::new(port_path).exists(),
+        || server.map_or(true, crate::platform::process_is_alive),
+        || std::thread::sleep(PORT_FILE_STEP),
+    )
+}
+
+const PORT_FILE_STEP: Duration = Duration::from_millis(10);
+const PORT_FILE_WAIT: Duration = Duration::from_secs(5);
+
+fn wait_for_port_file_with(exists: impl Fn() -> bool, _alive: impl Fn() -> bool, mut pause: impl FnMut()) -> bool {
+    for _ in 0..PORT_FILE_WAIT.as_millis() / PORT_FILE_STEP.as_millis() {
+        if exists() {
+            return true;
+        }
+        pause();
+    }
+    exists()
+}
+
 /// One session server, as the registry files of its name describe it.
 pub struct RegisteredServer {
     base: String,
@@ -3621,6 +3644,10 @@ mod tests_issue774_session_name_case;
 #[cfg(test)]
 #[path = "../tests-rs/test_issue809_registry_reply.rs"]
 mod tests_issue809_registry_reply;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_wait_for_port_file.rs"]
+mod tests_wait_for_port_file;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_switch_client_last_namespace.rs"]
