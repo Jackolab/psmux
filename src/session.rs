@@ -2816,12 +2816,19 @@ pub fn wait_for_port_file(port_path: &str, server: Option<u32>) -> bool {
 }
 
 const PORT_FILE_STEP: Duration = Duration::from_millis(10);
-const PORT_FILE_WAIT: Duration = Duration::from_secs(5);
 
-fn wait_for_port_file_with(exists: impl Fn() -> bool, _alive: impl Fn() -> bool, mut pause: impl FnMut()) -> bool {
-    for _ in 0..PORT_FILE_WAIT.as_millis() / PORT_FILE_STEP.as_millis() {
+/// The longest wait for a started session server. It covers KILL_SERVER_HOLD,
+/// which the server may spend waiting for a closing session of the same name,
+/// and the about 9 s that a first window took at worst under heavy load.
+pub const SESSION_START_WAIT: Duration = Duration::from_secs(15);
+
+fn wait_for_port_file_with(exists: impl Fn() -> bool, alive: impl Fn() -> bool, mut pause: impl FnMut()) -> bool {
+    for _ in 0..SESSION_START_WAIT.as_millis() / PORT_FILE_STEP.as_millis() {
         if exists() {
             return true;
+        }
+        if !alive() {
+            break;
         }
         pause();
     }

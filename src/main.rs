@@ -2625,7 +2625,7 @@ fn run_main() -> io::Result<()> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let ready_deadline = std::time::Instant::now() + Duration::from_secs(15);
+                let ready_deadline = std::time::Instant::now() + crate::session::SESSION_START_WAIT;
                 let mut port_seen = false;
                 let mut ready = false;
                 let mut poll_step_ms: u64 = READY_POLL_FIRST_MS;
