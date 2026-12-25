@@ -396,6 +396,94 @@ pub fn acquire_session_mutex(name: &str) -> Option<SessionMutex> {
     }
 }
 
+/// What a starting server gets when it asks for its session name.
+pub enum NameClaim {
+    /// The name is this server's for as long as the guard lives.
+    Ours(SessionMutex),
+    /// Another server runs under the name.
+    Taken,
+    /// The session that had the name was still closing when the longest wait ended.
+    StillClosing,
+}
+
+/// Says that the session `name` is closing, from before its registry files go
+/// until the guard is dropped or the process ends. A new session sees the name
+/// free from then on, while this server still holds the lock on it.
+#[cfg(windows)]
+pub struct SessionClosing { handle: *mut std::ffi::c_void }
+
+#[cfg(windows)]
+impl SessionClosing {
+    pub fn announce(name: &str) -> SessionClosing {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateEventW(attrs: *const std::ffi::c_void, manual_reset: i32, initial: i32, name: *const u16) -> *mut std::ffi::c_void;
+        }
+        let wide = session_closing_name(name);
+        // A null handle means no announcement: a new session is refused then, as without one.
+        SessionClosing { handle: unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) } }
+    }
+
+    fn is_announced(name: &str) -> bool {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> *mut std::ffi::c_void;
+            fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let wide = session_closing_name(name);
+        unsafe {
+            let h = OpenEventW(SYNCHRONIZE, 0, wide.as_ptr());
+            !h.is_null() && CloseHandle(h) != 0
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SessionClosing {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        }
+        if !self.handle.is_null() {
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn session_closing_name(name: &str) -> Vec<u16> {
+    // A prefix of its own: kernel objects share one namespace, whatever their kind.
+    session_mutex_name(name).replacen("psmux-session-", "psmux-closing-", 1).encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Takes the lock on `name` for a starting server.
+#[cfg(windows)]
+pub fn claim_session_name(name: &str) -> NameClaim {
+    claim_session_name_with(name, || acquire_session_mutex(name))
+}
+
+/// `claim_session_name` with its wait for the lock as a parameter.
+#[cfg(windows)]
+pub(crate) fn claim_session_name_with(name: &str, _wait: impl FnOnce() -> Option<SessionMutex>) -> NameClaim {
+    acquire_session_mutex(name).map_or(NameClaim::Taken, NameClaim::Ours)
+}
+
+#[cfg(all(test, windows))]
+#[path = "../tests-rs/test_claim_closing_name.rs"]
+mod tests_claim_closing_name;
+
+/// Non-Windows: no named lock, so nothing to announce or to wait for.
+#[cfg(not(windows))]
+pub struct SessionClosing;
+#[cfg(not(windows))]
+impl SessionClosing {
+    pub fn announce(_name: &str) -> SessionClosing { SessionClosing }
+}
+#[cfg(not(windows))]
+pub fn claim_session_name(_name: &str) -> NameClaim { NameClaim::Ours(SessionMutex) }
+
 #[cfg(not(windows))]
 pub struct SessionMutex;
 /// Non-Windows: no cross-process named mutex plumbed; fail-open (never block a
