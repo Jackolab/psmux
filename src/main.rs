@@ -566,11 +566,12 @@ fn probe_session_alive_inner(session_name: &str, connect_failure_means_alive: bo
         Some(p) => p,
         None => return false, // no port file → gone
     };
-    let addr: std::net::SocketAddr = match format!("127.0.0.1:{}", port).parse() {
-        Ok(a) => a,
-        Err(_) => return false,
-    };
     let key = read_session_key(session_name).unwrap_or_default();
+    probe_server_alive(port, &key, connect_failure_means_alive)
+}
+
+fn probe_server_alive(port: u16, key: &str, connect_failure_means_alive: bool) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
         Ok(mut s) => {
             let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
@@ -589,6 +590,38 @@ fn probe_session_alive_inner(session_name: &str, connect_failure_means_alive: bo
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => false, // gone
         Err(_) => connect_failure_means_alive,
     }
+}
+
+/// Sends `kill-session` until the session is gone, for `longest` at most, with a
+/// `pause` after each try. True when it is gone; its port file is then gone too.
+///
+/// The close frees the name before this command sees it, and a new session may
+/// take the name in the pause. So the server is looked up once: each kill goes
+/// to that server, and the port file is removed only while it is that server's.
+fn end_session(session_name: &str, was_alive: bool, longest: Duration, mut pause: impl FnMut()) -> bool {
+    let deadline = std::time::Instant::now() + longest;
+    let Some(server) = crate::session::RegisteredServer::read(session_name) else {
+        return true;
+    };
+    let mut gone = !was_alive;
+    let mut refused = false;
+    while !gone {
+        match server.send_control("kill-session\n".to_string()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => { refused = true; break; }
+            Err(_) => {} // busy/timeout — keep trying until the deadline
+        }
+        pause();
+        if !server.has_the_name() || !probe_server_alive(server.port(), server.key(), true) { gone = true; break; }
+        if std::time::Instant::now() >= deadline { break; }
+    }
+    if (gone || refused) && server.has_the_name() {
+        // Server is down (killed or actively refused) → remove the
+        // now-stale port file. (The server also removes its own on a
+        // clean exit.)
+        let _ = std::fs::remove_file(crate::paths::port_file(session_name));
+    }
+    gone || refused
 }
 
 /// Pick the key-name positional out of a `bind-key` / `unbind-key` argument
@@ -2592,7 +2625,7 @@ fn run_main() -> io::Result<()> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let ready_deadline = std::time::Instant::now() + Duration::from_secs(15);
+                let ready_deadline = std::time::Instant::now() + crate::session::SESSION_START_WAIT;
                 let mut port_seen = false;
                 let mut ready = false;
                 let mut poll_step_ms: u64 = READY_POLL_FIRST_MS;
@@ -2652,15 +2685,20 @@ fn run_main() -> io::Result<()> {
                 crate::timer_res::set_high(false);
                 crate::startup_trace::mark(if ready { "cli.ready" } else { "cli.ready.failed" });
                 if !ready {
+                    let startup_error = crate::server::read_fresh_startup_error(attempt_start_epoch, &port_file_base);
+                    let closing = crate::server::still_closing_line(&name);
+                    if startup_error.as_ref().is_some_and(|(reason, _)| *reason == closing) {
+                        // A second try helps here, and no diagnostics do.
+                        eprintln!("psmux: {}", closing);
+                        std::process::exit(1);
+                    }
                     eprintln!("psmux: failed to create session '{}'", name);
                     // Issue #370: surface the real reason instead of leaving it
                     // buried in ~/.psmux/server-startup.log. The detached server
                     // records the concrete spawn failure (e.g. a bad
                     // default-shell path) there before exiting; echo it so the
                     // user isn't left guessing why their config "silently" failed.
-                    if let Some((reason, log_path)) =
-                        crate::server::read_fresh_startup_error(attempt_start_epoch, &port_file_base)
-                    {
+                    if let Some((reason, log_path)) = startup_error {
                         eprintln!("psmux: {}", reason);
                         eprintln!("psmux: full startup diagnostics in {}", log_path);
                     }
@@ -3739,7 +3777,6 @@ fn run_main() -> io::Result<()> {
                     eprintln!("psmux: can't find session: {}", shown);
                     std::process::exit(1);
                 }
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 let was_alive = probe_session_alive(&session_name);
                 if !was_alive && crate::session::registry_pid_anchor_alive(&session_name) != Some(true) {
                     // A registry with nobody behind it: the server went away and
@@ -3750,23 +3787,7 @@ fn run_main() -> io::Result<()> {
                     eprintln!("psmux: can't find session: {}", shown);
                     std::process::exit(1);
                 }
-                let mut gone = !was_alive;
-                let mut refused = false;
-                while !gone {
-                    match send_control("kill-session\n".to_string()) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => { refused = true; break; }
-                        Err(_) => {} // busy/timeout — keep trying until the deadline
-                    }
-                    std::thread::sleep(Duration::from_millis(150));
-                    if !probe_session_alive(&session_name) { gone = true; break; }
-                    if std::time::Instant::now() >= deadline { break; }
-                }
-                if gone || refused {
-                    // Server is down (killed or actively refused) → remove the
-                    // now-stale port file. (Idempotent: the server also removes
-                    // its own on a clean exit.)
-                    let _ = std::fs::remove_file(&port_path);
+                if end_session(&session_name, was_alive, Duration::from_secs(5), || std::thread::sleep(Duration::from_millis(150))) {
                     return Ok(());
                 }
                 // Still alive after the deadline → genuine failure. Exit non-zero
@@ -6122,6 +6143,8 @@ fn run_main() -> io::Result<()> {
         }
 
 
+        #[allow(unused_mut)]
+        let mut started_pid: Option<u32> = None;
         if !warm_claimed && !server_already_alive {
             // Cold path: spawn a new background server
             let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("psmux"));
@@ -6137,7 +6160,7 @@ fn run_main() -> io::Result<()> {
                 server_args.push(l.clone());
             }
             #[cfg(windows)]
-            crate::platform::spawn_server_hidden(&exe, &server_args)?;
+            { started_pid = Some(crate::platform::spawn_server_hidden(&exe, &server_args)?); }
             #[cfg(not(windows))]
             {
                 let mut cmd = std::process::Command::new(&exe);
@@ -6153,12 +6176,7 @@ fn run_main() -> io::Result<()> {
         // cold spawn (server writes it on startup) AND a committed warm claim whose
         // rename of __warm__.port -> <session>.port may still be completing — so the
         // attach never races ahead of the rename (issue #136).
-        for _ in 0..500 {
-            if std::path::Path::new(&port_path).exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        crate::session::wait_for_port_file(&port_path, started_pid);
 
         // A bare `psmux` reaches the same TUI as `new-session` but through this
         // block, which had no config warning reporting at all, so the commonest
@@ -7090,6 +7108,10 @@ mod feed_pane_tests {
 #[cfg(test)]
 #[path = "../tests-rs/test_issue627_unqualified_targets.rs"]
 mod tests_issue627_unqualified_targets;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_kill_same_name.rs"]
+mod tests_kill_same_name;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_ready_poll_backoff.rs"]

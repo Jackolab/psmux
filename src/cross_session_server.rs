@@ -441,6 +441,7 @@ pub(crate) fn become_forward_host(
     session_guard: Option<crate::platform::SessionMutex>,
 ) -> ! {
     let base = app.port_file_base();
+    let closing = crate::platform::SessionClosing::announce(&base);
     crate::session::remove_session_registry_files(std::path::Path::new(
         &crate::paths::port_file(&base),
     ));
@@ -462,6 +463,7 @@ pub(crate) fn become_forward_host(
     crate::warm_pane_sync::reap_inflight_spares();
     // Release the session name for a new session of the same name.
     drop(session_guard);
+    drop(closing);
     run_forward_host(app)
 }
 

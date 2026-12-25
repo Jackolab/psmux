@@ -107,6 +107,7 @@ fn shutdown_this_server(app: &mut AppState) -> ! {
     // this server: any psmux command run meanwhile, from any namespace,
     // terminated it halfway and orphaned those spares (#686 follow up).
     let _ = std::fs::remove_file(crate::paths::server_marker_file(std::process::id()));
+    let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
     let regpath = crate::paths::port_file(&app.port_file_base());
     let keypath = crate::paths::key_file(&app.port_file_base());
     let _ = std::fs::remove_file(&regpath);
@@ -1865,6 +1866,11 @@ fn move_window_request(
     app.move_window(src, dst, detach, renumber, after, before)
 }
 
+/// Why a new session was refused while the old one with its name was closing.
+pub(crate) fn still_closing_line(name: &str) -> String {
+    format!("session {} is still closing", name)
+}
+
 fn rekey_session_guard(guard: &mut Option<crate::platform::SessionMutex>, new_base: &str) {
     *guard = None; // drop releases + closes the old name's mutex
     *guard = crate::platform::acquire_session_mutex(new_base);
@@ -2426,9 +2432,14 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     let mut session_guard = {
         let base = app.port_file_base();
         {
-            match crate::platform::acquire_session_mutex(&base) {
-                Some(g) => Some(g),
-                None => {
+            match crate::platform::claim_session_name(&base) {
+                crate::platform::NameClaim::Ours(g) => Some(g),
+                crate::platform::NameClaim::StillClosing => {
+                    #[cfg(windows)]
+                    write_startup_error_log(&still_closing_line(&app.session_name), &base);
+                    return Ok(());
+                }
+                crate::platform::NameClaim::Taken => {
                     warm_debug(&format!("server STARTUP: session '{}' already owned by a live server — exiting duplicate", base));
                     return Ok(()); // do NOT touch the winner's .port/.key/.sid
                 }
@@ -3998,6 +4009,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                         hook_event = Some("client-detached");
                         if app.attached_clients == 0 && app.destroy_unattached {
                             if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
+                            let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
                             let regpath = crate::paths::port_file(&app.port_file_base());
                             let keypath = crate::paths::key_file(&app.port_file_base());
                             let _ = std::fs::remove_file(&regpath);
@@ -5379,6 +5391,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                     // Remove port/key/sid files FIRST so clients see the session
                     // as gone immediately, then kill processes.
+                    let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
                     let regpath = crate::paths::port_file(&app.port_file_base());
                     let keypath = crate::paths::key_file(&app.port_file_base());
                     let _ = std::fs::remove_file(&regpath);
@@ -7333,6 +7346,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     hook_event = Some("client-detached");
                     if app.attached_clients == 0 && app.destroy_unattached {
                         if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
+                        let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
                         let regpath = crate::paths::port_file(&app.port_file_base());
                         let keypath = crate::paths::key_file(&app.port_file_base());
                         let _ = std::fs::remove_file(&regpath);
@@ -7431,6 +7445,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                     if app.attached_clients == 0 && app.destroy_unattached {
                         if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
+                        let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
                         let regpath = crate::paths::port_file(&app.port_file_base());
                         let keypath = crate::paths::key_file(&app.port_file_base());
                         let _ = std::fs::remove_file(&regpath);
@@ -7485,6 +7500,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                     }
                     if app.attached_clients == 0 && app.destroy_unattached {
                         if !app.forwarded_panes.is_empty() { crate::cross_session_server::become_forward_host(&mut app, session_guard.take()); }
+                        let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
                         let regpath = crate::paths::port_file(&app.port_file_base());
                         let keypath = crate::paths::key_file(&app.port_file_base());
                         let _ = std::fs::remove_file(&regpath);
@@ -9352,6 +9368,7 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                 }
                 // Every registry file of the session, not only .port and .key:
                 // .pid and .sid used to stay behind after a natural exit.
+                let _closing = crate::platform::SessionClosing::announce(&app.port_file_base());
                 crate::session::remove_session_registry_files(std::path::Path::new(
                     &crate::paths::port_file(&app.port_file_base()),
                 ));
