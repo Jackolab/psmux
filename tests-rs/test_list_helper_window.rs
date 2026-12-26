@@ -16,6 +16,7 @@ use std::process::{Command, Output, Stdio};
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TH32CS_SNAPPROCESS: u32 = 2;
+const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
 const MARK: &str = "HELPER-CONSOLE ";
 
 #[repr(C)]
@@ -37,6 +38,8 @@ extern "system" {
     fn FreeConsole() -> i32;
     fn AttachConsole(pid: u32) -> i32;
     fn GetConsoleWindow() -> *mut c_void;
+    fn GetStdHandle(which: u32) -> *mut c_void;
+    fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
     fn GetConsoleProcessList(pids: *mut u32, count: u32) -> u32;
     fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
     fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry) -> i32;
@@ -92,8 +95,12 @@ fn report_the_helpers_console() {
     let mut pids = [0u32; 64];
     let mut class = [0u16; 128];
     let (attached, n, window, visible, class_len) = unsafe {
+        // Started by Windows PowerShell or cmd, joining a console puts that
+        // console in the place of the output pipe, and the report never arrives.
+        let output = GetStdHandle(STD_OUTPUT_HANDLE);
         FreeConsole();
         let attached = AttachConsole(helper);
+        SetStdHandle(STD_OUTPUT_HANDLE, output);
         let n = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) as usize;
         let window = GetConsoleWindow();
         let (visible, len) = if window.is_null() {
