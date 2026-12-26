@@ -650,6 +650,10 @@ impl PsuedoCon {
 }
 
 #[cfg(test)]
+#[path = "utf8_console_tests.rs"]
+mod utf8_console_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

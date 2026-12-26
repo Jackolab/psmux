@@ -482,6 +482,29 @@ thread_local! {
     static SPAWN_CREATE_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// `1` in a pane's environment asks for a UTF-8 console.  The request is taken
+/// out of the environment, so nothing started in the pane inherits it.
+pub const UTF8_CONSOLE_ENV: &str = "PSMUX_UTF8_CONSOLE";
+
+/// The program that makes its own console UTF-8 and ends; see
+/// `PsuedoCon::spawn_command`.
+#[cfg_attr(not(windows), allow(dead_code))]
+static UTF8_CONSOLE_HELPER: std::sync::OnceLock<Vec<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// The pids whose console the helper made UTF-8.
+#[cfg_attr(not(windows), allow(dead_code))]
+static UTF8_CONSOLES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Name the helper (program and arguments).  The first call counts.
+pub fn set_utf8_console_helper(argv: Vec<std::ffi::OsString>) {
+    let _ = UTF8_CONSOLE_HELPER.set(argv);
+}
+
+/// Whether the process `pid` was started in a console the helper made UTF-8.
+pub fn has_utf8_console(pid: u32) -> bool {
+    UTF8_CONSOLES.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid)
+}
+
 /// Adds the time until it drops to this thread's CreateProcessW account.
 #[cfg(windows)]
 pub(crate) struct SpawnCreateTimer(std::time::Instant);
