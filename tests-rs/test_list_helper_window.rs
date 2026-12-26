@@ -95,8 +95,8 @@ fn report_the_helpers_console() {
     let mut pids = [0u32; 64];
     let mut class = [0u16; 128];
     let (attached, n, window, visible, class_len) = unsafe {
-        // Started by Windows PowerShell or cmd, joining a console puts that
-        // console in the place of the output pipe, and the report never arrives.
+        // Joining a console can put that console in the place of the output
+        // pipe, and then the report never arrives.
         let output = GetStdHandle(STD_OUTPUT_HANDLE);
         FreeConsole();
         let attached = AttachConsole(helper);
