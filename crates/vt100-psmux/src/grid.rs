@@ -91,7 +91,113 @@ impl Grid {
         self.size
     }
 
+    /// Move the rows that no longer fit in `size` from the top of the screen
+    /// into the history. Call it before the size changes.
+    ///
+    /// Same choice as tmux's `screen_resize_y`: empty rows below the text go
+    /// first, then rows from the top, and the cursor's row stays. Windows does
+    /// the same and then repaints the screen, so a row that is not saved here
+    /// is lost. The rows do not come back when the screen grows: Windows
+    /// paints empty rows there.
+    fn save_top_rows(&mut self, size: Size) {
+        if self.scrollback_len == 0 || self.rows.is_empty() {
+            return;
+        }
+        let text_end = self.rows.iter().rposition(|r| r.text_cols() > 0);
+        let used = usize::from(self.pos.row).max(text_end.unwrap_or(0)) + 1;
+        let height = usize::from(size.rows);
+
+        let gone = if size.cols == self.size.cols {
+            let cut = used
+                .saturating_sub(height)
+                .min(usize::from(self.pos.row));
+            for row in self.rows[..cut].to_vec() {
+                self.push_row_to_scrollback(row);
+            }
+            cut
+        } else {
+            let (mut rows, cursor) = self.rewrapped(used, size.cols);
+            let cut = rows.len().saturating_sub(height).min(cursor);
+            let gone = rows[cut].0;
+            rows.truncate(cut);
+            for (_, row) in rows {
+                self.push_row_to_scrollback(row);
+            }
+            gone
+        };
+
+        self.rows.drain(..gone);
+        let gone = u16::try_from(gone).unwrap_or(u16::MAX);
+        self.pos.row = self.pos.row.saturating_sub(gone);
+        self.saved_pos.row = self.saved_pos.row.saturating_sub(gone);
+    }
+
+    /// The first `used` rows wrapped again at `cols` columns, each with the
+    /// index of the row it starts in, and the index of the cursor's row.
+    fn rewrapped(
+        &self,
+        used: usize,
+        cols: u16,
+    ) -> (Vec<(usize, crate::row::Row)>, usize) {
+        let mut done = Vec::new();
+        let mut line = (0, crate::row::Row::new(cols));
+        let mut col = 0;
+        let mut cursor = 0;
+        for (r, row) in self.rows[..used].iter().enumerate() {
+            let has_cursor = r == usize::from(self.pos.row);
+            // A wrapped row is full, but for the last column when a wide
+            // character did not fit there.
+            let mut end = row.text_cols();
+            if row.wrapped() {
+                let last = self.size.cols - 1;
+                let full = row.get(last).is_some_and(crate::Cell::has_contents);
+                end = end.max(last + u16::from(full));
+            }
+            if has_cursor {
+                end = end.max(self.pos.col.min(self.size.cols));
+                cursor = done.len();
+            }
+            for c in 0..end {
+                let Some(cell) = row.get(c) else { break };
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let width = if cell.is_wide() { 2 } else { 1 };
+                if width > cols {
+                    continue;
+                }
+                if col + width > cols {
+                    line.1.wrap(true);
+                    let next = (r, crate::row::Row::new(cols));
+                    done.push(std::mem::replace(&mut line, next));
+                    col = 0;
+                }
+                for i in 0..width {
+                    if let (Some(to), Some(from)) =
+                        (line.1.get_mut(col + i), row.get(c + i))
+                    {
+                        *to = from.clone();
+                    }
+                }
+                col += width;
+                if has_cursor && c <= self.pos.col {
+                    cursor = done.len();
+                }
+            }
+            if !row.wrapped() || r + 1 == used {
+                let next = (r + 1, crate::row::Row::new(cols));
+                done.push(std::mem::replace(&mut line, next));
+                col = 0;
+            }
+        }
+        (done, cursor)
+    }
+
     pub fn set_size(&mut self, size: Size) {
+        if size != self.size {
+            self.save_top_rows(size);
+        }
+
         if size.cols != self.size.cols {
             for row in &mut self.rows {
                 row.wrap(false);

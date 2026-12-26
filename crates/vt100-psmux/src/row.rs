@@ -228,6 +228,20 @@ impl Row {
         self.wrapped
     }
 
+    /// The columns up to and including the last one that shows something. A
+    /// space shows nothing.
+    pub fn text_cols(&self) -> u16 {
+        self.cells
+            .iter()
+            .rposition(|c| {
+                c.is_wide_continuation()
+                    || (c.has_contents() && c.contents() != " ")
+            })
+            .map_or(0, |last| {
+                u16::try_from(last + 1).unwrap_or(self.cols)
+            })
+    }
+
     pub fn clear_wide(&mut self, col: u16) {
         // An unstored column holds the blank cell, which is neither wide nor a
         // wide continuation, so there is nothing to clear.

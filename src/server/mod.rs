@@ -5878,8 +5878,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                 let inner_h = fp.h.saturating_sub(2).max(1);
                                 let inner_w = fp.w.saturating_sub(2).max(1);
                                 if fp.pane.last_rows != inner_h || fp.pane.last_cols != inner_w {
-                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     if let Ok(mut parser) = fp.pane.term.lock() { parser.screen_mut().set_size(inner_h, inner_w); }
+                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     fp.pane.last_rows = inner_h;
                                     fp.pane.last_cols = inner_w;
                                 }
@@ -8117,8 +8117,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                 let inner_h = fp.h.saturating_sub(2).max(1);
                                 let inner_w = fp.w.saturating_sub(2).max(1);
                                 if fp.pane.last_rows != inner_h || fp.pane.last_cols != inner_w {
-                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     if let Ok(mut parser) = fp.pane.term.lock() { parser.screen_mut().set_size(inner_h, inner_w); }
+                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     fp.pane.last_rows = inner_h;
                                     fp.pane.last_cols = inner_w;
                                 }

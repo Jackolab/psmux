@@ -276,10 +276,21 @@ impl Screen {
     }
 
     /// Resizes the terminal.
+    ///
+    /// While the alternate screen is in use, the main screen it covers keeps
+    /// its size until the alternate screen ends. Windows does the same, and a
+    /// change in between must not move rows into the history.
     pub fn set_size(&mut self, rows: u16, cols: u16) {
-        self.grid.set_size(crate::grid::Size { rows, cols });
-        self.alternate_grid
-            .set_size(crate::grid::Size { rows, cols });
+        let size = crate::grid::Size { rows, cols };
+        self.alternate_grid.set_size(size);
+        if !self.mode(MODE_ALTERNATE_SCREEN) {
+            self.grid.set_size(size);
+        }
+    }
+
+    /// Give the main screen the size it missed while it was covered.
+    fn size_covered_grid(&mut self) {
+        self.grid.set_size(self.alternate_grid.size());
     }
 
     /// Returns the current size of the terminal.
@@ -344,7 +355,7 @@ impl Screen {
     /// `window_pane` and clears it only on RIS, OSC 104 and `send-keys -R`
     /// (input.c, cmd-send-keys.c), never on a respawn.
     pub fn reinit_keep_history(&mut self) {
-        let size = self.grid.size();
+        let size = self.grid().size();
         let scrollback_len = self.grid.scrollback_len();
         let history = self.grid.take_scrollback();
         let hyperlinks = std::mem::take(&mut self.hyperlinks);
@@ -589,7 +600,7 @@ impl Screen {
                 None,
                 None,
             );
-            if start == 0 && width == self.grid.size().cols {
+            if start == 0 && width == self.grid().size().cols {
                 wrapping = row.wrapped();
             }
             contents
@@ -1356,6 +1367,7 @@ impl Screen {
         // still selected by `grid()` while MODE_ALTERNATE_SCREEN is
         // set) and pushed into the main grid's buffer.  A no-op when
         // the option is left at the default `on`.
+        self.size_covered_grid();
         if !self.allow_alternate_screen {
             self.copy_alt_visible_to_main_scrollback();
         }
@@ -1379,6 +1391,7 @@ impl Screen {
     /// screen: the alternate screen stays allocated and comes back on the
     /// next write.
     pub(crate) fn show_saved_normal_grid(&mut self) {
+        self.size_covered_grid();
         self.clear_mode(MODE_ALTERNATE_SCREEN);
         self.alternate_saved_cursor = None;
     }
@@ -1812,7 +1825,7 @@ impl Screen {
         let capture = self.capture_queries;
         let program_status_enabled = self.program_status_enabled;
         let win32_input_requested = self.win32_input_requested;
-        *self = Self::new(self.grid.size(), self.grid.scrollback_len());
+        *self = Self::new(self.grid().size(), self.grid.scrollback_len());
         self.program_status = statuses;
         self.pending_queries = queries;
         self.capture_queries = capture;
