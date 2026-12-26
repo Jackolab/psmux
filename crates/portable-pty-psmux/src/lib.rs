@@ -492,8 +492,18 @@ pub const UTF8_CONSOLE_ENV: &str = "PSMUX_UTF8_CONSOLE";
 static UTF8_CONSOLE_HELPER: std::sync::OnceLock<Vec<std::ffi::OsString>> = std::sync::OnceLock::new();
 
 /// The pids whose console the helper made UTF-8.
-#[cfg_attr(not(windows), allow(dead_code))]
 static UTF8_CONSOLES: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// Note what the console of the new process `pid` is; Windows gives an old pid
+/// out again.
+#[cfg(windows)]
+pub(crate) fn note_utf8_console(pid: u32, utf8: bool) {
+    let mut pids = UTF8_CONSOLES.lock().unwrap_or_else(|e| e.into_inner());
+    pids.retain(|p| *p != pid);
+    if utf8 {
+        pids.push(pid);
+    }
+}
 
 /// Name the helper (program and arguments).  The first call counts.
 pub fn set_utf8_console_helper(argv: Vec<std::ffi::OsString>) {

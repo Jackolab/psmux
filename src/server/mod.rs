@@ -2328,6 +2328,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     #[cfg(windows)]
     crate::platform::mouse_inject::SERVER_PROCESS
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(exe) = std::env::current_exe() {
+        portable_pty::set_utf8_console_helper(vec![exe.into(), crate::platform::UTF8_CONSOLE_ARG.into()]);
+    }
     // Write crash info to a log file when stderr is unavailable (detached server)
     // and clean up port/key files so stale entries do not linger (issue #204).
     let panic_session_name = session_name.clone();

@@ -465,7 +465,7 @@ pub const DISPLAY_ALL_VARIABLES: &[&str] = &[
     "pane_left", "pane_marked", "pane_marked_set", "pane_path", "pane_pid", "pane_pipe",
     "pane_right", "pane_search_string", "pane_start_command", "pane_start_path",
     "pane_synchronized", "pane_tabs", "pane_title", "pane_top", "pane_tty",
-    "pane_unseen_changes", "pane_width", "pid", "scroll_region_lower", "scroll_region_upper",
+    "pane_unseen_changes", "pane_utf8_console", "pane_width", "pid", "scroll_region_lower", "scroll_region_upper",
     "server_sessions", "session_activity", "session_alerts", "session_attached",
     "session_created", "session_format", "session_grouped", "session_id",
     "session_last_attached", "session_many_attached", "session_name", "session_path",

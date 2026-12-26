@@ -515,6 +515,28 @@ pub struct SessionMutex;
 #[cfg(not(windows))]
 pub fn acquire_session_mutex(_name: &str) -> Option<SessionMutex> { Some(SessionMutex) }
 
+/// The hidden first argument that makes psmux the UTF-8 helper of a pane.
+pub const UTF8_CONSOLE_ARG: &str = "__utf8-console";
+
+/// Set both code pages of this process's console to UTF-8.  They belong to the
+/// console, not to the process, so they stay for the shell that starts there
+/// next (`PSMUX_UTF8_CONSOLE`).
+#[cfg(windows)]
+pub fn set_utf8_console() -> bool {
+    const CP_UTF8: u32 = 65001;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleOutputCP(wCodePageID: u32) -> i32;
+        fn SetConsoleCP(wCodePageID: u32) -> i32;
+    }
+    unsafe { SetConsoleOutputCP(CP_UTF8) != 0 && SetConsoleCP(CP_UTF8) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn set_utf8_console() -> bool {
+    true
+}
+
 /// Enable virtual terminal processing on Windows Console Host.
 /// This is required for ANSI color codes to work in conhost.exe (legacy console).
 #[cfg(windows)]

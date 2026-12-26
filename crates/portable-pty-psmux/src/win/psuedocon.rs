@@ -16,14 +16,30 @@ use winapi::shared::minwindef::DWORD;
 use winapi::shared::winerror::{HRESULT, S_OK};
 use winapi::um::handleapi::*;
 use winapi::um::processthreadsapi::*;
+use winapi::um::synchapi::WaitForSingleObject;
 use winapi::um::winbase::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, STARTUPINFOEXW,
+    WAIT_OBJECT_0,
 };
 use winapi::um::wincon::COORD;
 use winapi::um::winnt::HANDLE;
 
 #[allow(clippy::upper_case_acronyms)]
 pub type HPCON = HANDLE;
+
+/// How long the UTF-8 helper may take, measured from the return of the
+/// CreateProcessW that started it.  Then it is ended and the shell starts in
+/// the console as it is.  A start takes tens of milliseconds; a psmux server
+/// gives a new session 15 seconds, so this must stay far below that.
+const UTF8_HELPER_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// PowerShell reads its console's code pages once, when it starts, so they
+/// must be right before that.  Other programs keep the console they know:
+/// UTF-8 breaks old batch files.
+fn is_powershell(cmd: &CommandBuilder) -> bool {
+    let stem = cmd.get_argv().first().and_then(|p| Path::new(p).file_stem());
+    stem.is_some_and(|s| s.eq_ignore_ascii_case("pwsh") || s.eq_ignore_ascii_case("powershell"))
+}
 
 /// Images for which CreateProcessW refused a job list (see spawn_command).
 static JOBLIST_REFUSED: Mutex<Vec<Vec<u16>>> = Mutex::new(Vec::new());
@@ -460,7 +476,80 @@ impl PsuedoCon {
         Ok(())
     }
 
-    pub fn spawn_command(&self, cmd: CommandBuilder) -> anyhow::Result<WinChild> {
+    /// Run `helper` in this console, before anything else runs there, and say
+    /// whether it ended well within `limit`.  The code pages belong to the
+    /// console, and the console outlives the helper: it stays as long as
+    /// `self.con` is open.  The helper reads no input, so keys that are already
+    /// waiting are still there for the shell.  `title` is the shell's path,
+    /// which Windows would have shown as the title of a fresh console.
+    fn make_utf8(&self, helper: &[OsString], title: &[u16], limit: std::time::Duration) -> anyhow::Result<bool> {
+        let mut cmd = CommandBuilder::from_argv(helper.to_vec());
+        cmd.env_remove(crate::UTF8_CONSOLE_ENV);
+        let (mut exe, mut cmdline) = cmd.cmdline()?;
+        let mut env_block = cmd.environment_block();
+        let mut attrs = ProcThreadAttributeList::with_capacity(1)?;
+        attrs.set_pty(self.con)?;
+        let mut title = title.to_vec();
+        let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
+        si.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.lpTitle = title.as_mut_ptr();
+        si.lpAttributeList = attrs.as_mut_ptr();
+        let mut pi: PROCESS_INFORMATION = unsafe { mem::zeroed() };
+        let created = {
+            // The same console state as for the shell below, and only for the
+            // start: a wait must not hold up the other panes.
+            let _console_guard = crate::ConPtySpawnGuard::acquire();
+            unsafe {
+                CreateProcessW(
+                    exe.as_mut_ptr(),
+                    cmdline.as_mut_ptr(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    env_block.as_mut_ptr() as *mut _,
+                    ptr::null(),
+                    &mut si.StartupInfo,
+                    &mut pi,
+                )
+            }
+        };
+        if created == 0 {
+            bail!("CreateProcessW failed: {}", IoError::last_os_error());
+        }
+        let _thread = unsafe { OwnedHandle::from_raw_handle(pi.hThread as _) };
+        let _proc = unsafe { OwnedHandle::from_raw_handle(pi.hProcess as _) };
+        let mut code: DWORD = 0;
+        unsafe {
+            if WaitForSingleObject(pi.hProcess, limit.as_millis() as DWORD) != WAIT_OBJECT_0 {
+                TerminateProcess(pi.hProcess, 1);
+                bail!("no end within {limit:?}");
+            }
+            GetExitCodeProcess(pi.hProcess, &mut code);
+        }
+        Ok(code == 0)
+    }
+
+    /// Make this console UTF-8 when `cmd` asks for it, and take the request out
+    /// of its environment.  Whatever goes wrong, the shell still starts: the
+    /// caller of psmux can read `pane_utf8_console`.
+    fn answer_utf8_request(&self, cmd: &mut CommandBuilder) -> bool {
+        let asked = cmd.get_env(crate::UTF8_CONSOLE_ENV).is_some_and(|v| v == "1");
+        cmd.env_remove(crate::UTF8_CONSOLE_ENV);
+        let Some(helper) = crate::UTF8_CONSOLE_HELPER.get().filter(|_| asked && is_powershell(cmd)) else {
+            return false;
+        };
+        let t = super::spawn_trace::now_us();
+        let done = cmd.cmdline().and_then(|(exe, _)| self.make_utf8(helper, &exe, UTF8_HELPER_LIMIT));
+        super::spawn_trace::step(t, || format!("spawn.utf8_helper {done:?}"));
+        done.unwrap_or_else(|e| {
+            log::warn!("the pane's console stays as it is: {e}");
+            false
+        })
+    }
+
+    pub fn spawn_command(&self, mut cmd: CommandBuilder) -> anyhow::Result<WinChild> {
+        let utf8 = self.answer_utf8_request(&mut cmd);
         let mut si: STARTUPINFOEXW = unsafe { mem::zeroed() };
         si.StartupInfo.cb = mem::size_of::<STARTUPINFOEXW>() as u32;
         // Note: we deliberately do NOT set STARTF_USESTDHANDLES with
@@ -636,6 +725,8 @@ impl PsuedoCon {
             log::error!("{}", msg);
             bail!("{}", msg);
         }
+
+        crate::note_utf8_console(pi.dwProcessId, utf8);
 
         // Make sure we close out the thread handle so we don't leak it;
         // we do this simply by making it owned

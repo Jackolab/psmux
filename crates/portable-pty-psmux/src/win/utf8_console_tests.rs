@@ -78,6 +78,23 @@ fn cmd_and_a_shell_that_did_not_ask_keep_their_console() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A helper that hangs or is not there costs the limit at most, never the shell.
+#[test]
+fn a_helper_that_hangs_or_is_missing_does_not_keep_the_shell_from_starting() {
+    use super::PsuedoCon;
+    use filedescriptor::Pipe;
+    let (input, output) = (Pipe::new().unwrap(), Pipe::new().unwrap());
+    let con = PsuedoCon::new(winapi::um::wincon::COORD { X: 80, Y: 25 }, input.read, output.write).unwrap();
+    let title: Vec<u16> = "shell\0".encode_utf16().collect();
+    let hangs = ["powershell.exe", "-NoProfile", "-Command", "Start-Sleep 60"].map(OsString::from);
+    let limit = std::time::Duration::from_millis(50);
+    assert!(con.make_utf8(&hangs, &title, limit).is_err());
+    assert!(con.make_utf8(&[OsString::from("psmux-no-such-program.exe")], &title, limit).is_err());
+    let mut shell = CommandBuilder::new("cmd.exe");
+    shell.args(["/d", "/c", "exit 7"]);
+    assert_eq!(crate::Child::wait(&mut con.spawn_command(shell).unwrap()).unwrap().exit_code(), 7);
+}
+
 fn base64_utf16(s: &str) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes: Vec<u8> = s.encode_utf16().flat_map(u16::to_le_bytes).collect();
