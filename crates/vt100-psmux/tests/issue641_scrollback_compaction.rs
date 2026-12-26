@@ -230,15 +230,16 @@ fn resize_after_compaction_leaves_history_readable() {
         p.process(format!("row {i} with some text").as_bytes());
         p.process(b"\r\n");
     }
+    // Count from the oldest row: a narrower pane adds rows at the other end.
     let before: Vec<String> = {
-        p.screen_mut().set_scrollback(25);
+        p.screen_mut().set_scrollback(usize::MAX);
         p.screen().rows(0, 300).collect()
     };
     p.screen_mut().set_scrollback(0);
 
     for cols in [40u16, 500, 12, 300] {
         p.screen_mut().set_size(3, cols);
-        p.screen_mut().set_scrollback(25);
+        p.screen_mut().set_scrollback(usize::MAX);
         // Reading must not panic and must not invent characters.
         let rows: Vec<String> = p.screen().rows(0, cols).collect();
         for (i, row) in rows.iter().enumerate() {

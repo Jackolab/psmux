@@ -2328,6 +2328,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     #[cfg(windows)]
     crate::platform::mouse_inject::SERVER_PROCESS
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    vt100::keep_dropped_rows(crate::platform::console_drops_rows_from_the_top(
+        crate::ssh_input::windows_build_number(),
+    ));
     if let Ok(exe) = std::env::current_exe() {
         portable_pty::set_utf8_console_helper(vec![exe.into(), crate::platform::UTF8_CONSOLE_ARG.into()]);
     }
@@ -5878,8 +5881,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                 let inner_h = fp.h.saturating_sub(2).max(1);
                                 let inner_w = fp.w.saturating_sub(2).max(1);
                                 if fp.pane.last_rows != inner_h || fp.pane.last_cols != inner_w {
-                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     if let Ok(mut parser) = fp.pane.term.lock() { parser.screen_mut().set_size(inner_h, inner_w); }
+                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     fp.pane.last_rows = inner_h;
                                     fp.pane.last_cols = inner_w;
                                 }
@@ -8117,8 +8120,8 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
                                 let inner_h = fp.h.saturating_sub(2).max(1);
                                 let inner_w = fp.w.saturating_sub(2).max(1);
                                 if fp.pane.last_rows != inner_h || fp.pane.last_cols != inner_w {
-                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     if let Ok(mut parser) = fp.pane.term.lock() { parser.screen_mut().set_size(inner_h, inner_w); }
+                                    let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                                     fp.pane.last_rows = inner_h;
                                     fp.pane.last_cols = inner_w;
                                 }

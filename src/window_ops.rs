@@ -1306,8 +1306,8 @@ pub fn remote_mouse_drag(app: &mut AppState, x: u16, y: u16) {
                     let inner_h = fp.h.saturating_sub(2).max(1);
                     let inner_w = fp.w.saturating_sub(2).max(1);
                     if fp.pane.last_rows != inner_h || fp.pane.last_cols != inner_w {
-                        let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                         if let Ok(mut parser) = fp.pane.term.lock() { parser.screen_mut().set_size(inner_h, inner_w); }
+                        let _ = fp.pane.master.resize(portable_pty::PtySize { rows: inner_h, cols: inner_w, pixel_width: 0, pixel_height: 0 });
                         fp.pane.last_rows = inner_h;
                         fp.pane.last_cols = inner_w;
                     }
@@ -2712,8 +2712,8 @@ fn floating_spec(app: &AppState, spec: &str) -> Option<(usize, usize)> {
 /// Give `p` and its pseudo console a new size.
 fn resize_pane_pty(p: &mut crate::types::Pane, rows: u16, cols: u16) {
     if p.last_rows != rows || p.last_cols != cols {
-        let _ = p.master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         if let Ok(mut parser) = p.term.lock() { parser.screen_mut().set_size(rows, cols); }
+        let _ = p.master.resize(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         p.last_rows = rows;
         p.last_cols = cols;
     }

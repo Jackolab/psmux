@@ -498,6 +498,19 @@ pub(crate) fn claim_session_name_with(name: &str, wait: impl FnOnce() -> Option<
 #[path = "../tests-rs/test_claim_closing_name.rs"]
 mod tests_claim_closing_name;
 
+/// The first build of Windows 11.
+const WINDOWS_11: u32 = 22000;
+
+/// Whether this console drops the rows that no longer fit from the top, as
+/// `vt100::keep_dropped_rows` expects. Measured on Windows 11 only.
+pub(crate) fn console_drops_rows_from_the_top(build: Option<u32>) -> bool {
+    build.map_or(!cfg!(windows), |b| b >= WINDOWS_11)
+}
+
+#[cfg(test)]
+#[path = "../tests-rs/test_rows_kept_by_windows_build.rs"]
+mod tests_rows_kept_by_windows_build;
+
 /// Non-Windows: no named lock, so nothing to announce or to wait for.
 #[cfg(not(windows))]
 pub struct SessionClosing;

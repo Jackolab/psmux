@@ -69,6 +69,7 @@ pub mod width;
 pub use attrs::{Color, UnderlineStyle};
 pub use callbacks::Callbacks;
 pub use cell::Cell;
+pub use grid::keep_dropped_rows;
 pub use palette::{parse_palette_index, parse_x11_colour, ColourPalette};
 pub use parser::Parser;
 pub use queries::QueryDetector;

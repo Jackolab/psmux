@@ -621,12 +621,9 @@ pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) 
                     let (inner_height, inner_width) = pane_inner_size(*rect, border_rows);
 
                     if pane.last_rows != inner_height || pane.last_cols != inner_width {
-                        let _ = pane.master.resize(portable_pty::PtySize {
-                            rows: inner_height,
-                            cols: inner_width,
-                            pixel_width: 0,
-                            pixel_height: 0
-                        });
+                        // The screen first, then the pseudo console: Windows
+                        // repaints after the change, and by then the rows it
+                        // drops must be in the history.
                         // Both screens: the visible one (a copy-mode snapshot
                         // while copy mode is up) and the live one behind it.
                         for term in pane.each_term() {
@@ -634,6 +631,12 @@ pub fn resize_window_panes(app: &mut AppState, window_index: usize, area: Rect) 
                                 parser.screen_mut().set_size(inner_height, inner_width);
                             }
                         }
+                        let _ = pane.master.resize(portable_pty::PtySize {
+                            rows: inner_height,
+                            cols: inner_width,
+                            pixel_width: 0,
+                            pixel_height: 0
+                        });
                         pane.last_rows = inner_height;
                         pane.last_cols = inner_width;
                     }
