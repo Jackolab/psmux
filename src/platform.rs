@@ -503,8 +503,8 @@ const WINDOWS_11: u32 = 22000;
 
 /// Whether this console drops the rows that no longer fit from the top, as
 /// `vt100::keep_dropped_rows` expects. Measured on Windows 11 only.
-pub(crate) fn console_drops_rows_from_the_top(_build: Option<u32>) -> bool {
-    true
+pub(crate) fn console_drops_rows_from_the_top(build: Option<u32>) -> bool {
+    build.map_or(!cfg!(windows), |b| b >= WINDOWS_11)
 }
 
 #[cfg(test)]

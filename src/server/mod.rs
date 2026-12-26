@@ -2328,6 +2328,9 @@ pub fn run_server(session_name: String, socket_name: Option<String>, initial_com
     #[cfg(windows)]
     crate::platform::mouse_inject::SERVER_PROCESS
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    vt100::keep_dropped_rows(crate::platform::console_drops_rows_from_the_top(
+        crate::ssh_input::windows_build_number(),
+    ));
     if let Ok(exe) = std::env::current_exe() {
         portable_pty::set_utf8_console_helper(vec![exe.into(), crate::platform::UTF8_CONSOLE_ARG.into()]);
     }

@@ -1,9 +1,18 @@
 use crate::term::BufWrite as _;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static KEEP_DROPPED_ROWS: AtomicBool = AtomicBool::new(true);
 
 /// Whether a screen that gets fewer rows moves the rows it drops into the
 /// history. On by default. It holds for the whole process: turn it off, before
 /// the first size change, where the console drops rows by another rule.
-pub fn keep_dropped_rows(_on: bool) {}
+pub fn keep_dropped_rows(on: bool) {
+    KEEP_DROPPED_ROWS.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn keeps_dropped_rows() -> bool {
+    KEEP_DROPPED_ROWS.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct Grid {
@@ -199,7 +208,7 @@ impl Grid {
     }
 
     pub fn set_size(&mut self, size: Size) {
-        if size != self.size {
+        if size != self.size && keeps_dropped_rows() {
             self.save_top_rows(size);
         }
 

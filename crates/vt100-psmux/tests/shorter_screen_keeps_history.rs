@@ -6,6 +6,7 @@
 // 0x6 and 0xE, the two psmux uses), by reading what it sent after each
 // ResizePseudoConsole. Measure again if a Windows update breaks this.
 // Not measured on Windows 10: its older console may drop rows by another rule.
+// psmux leaves the rule off there, see shorter_screen_before_windows_11.rs.
 //
 // 1. After every size change Windows repaints the whole screen from the top
 //    left: ESC[H, each row, ESC[K for the empty rest.

@@ -283,14 +283,16 @@ impl Screen {
     pub fn set_size(&mut self, rows: u16, cols: u16) {
         let size = crate::grid::Size { rows, cols };
         self.alternate_grid.set_size(size);
-        if !self.mode(MODE_ALTERNATE_SCREEN) {
+        if !self.mode(MODE_ALTERNATE_SCREEN) || !crate::grid::keeps_dropped_rows() {
             self.grid.set_size(size);
         }
     }
 
     /// Give the main screen the size it missed while it was covered.
     fn size_covered_grid(&mut self) {
-        self.grid.set_size(self.alternate_grid.size());
+        if crate::grid::keeps_dropped_rows() {
+            self.grid.set_size(self.alternate_grid.size());
+        }
     }
 
     /// Returns the current size of the terminal.
