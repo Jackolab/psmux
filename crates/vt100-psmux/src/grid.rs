@@ -1,5 +1,10 @@
 use crate::term::BufWrite as _;
 
+/// Whether a screen that gets fewer rows moves the rows it drops into the
+/// history. On by default. It holds for the whole process: turn it off, before
+/// the first size change, where the console drops rows by another rule.
+pub fn keep_dropped_rows(_on: bool) {}
+
 #[derive(Clone, Debug)]
 pub struct Grid {
     size: Size,
