@@ -1956,6 +1956,12 @@ fn expand_var_inner(var: &str, app: &AppState, win_idx: usize) -> String {
                 p.child_pid.map(|pid| pid.to_string()).unwrap_or_default()
             } else { String::new() }
         }
+        // 1 when the pane started in a console that `PSMUX_UTF8_CONSOLE` made
+        // UTF-8. A psmux without the feature answers with nothing.
+        "pane_utf8_console" => target_pane()
+            .and_then(|p| p.child_pid)
+            .map(|pid| u8::from(portable_pty::has_utf8_console(pid)).to_string())
+            .unwrap_or_default(),
         "pane_tty" => {
             if let Some(p) = target_pane() { format!("/dev/pty{}", p.id) }
             else { String::new() }

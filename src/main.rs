@@ -954,6 +954,10 @@ fn build_feed_pane_control(cmd_args: &[&str]) -> io::Result<String> {
 }
 
 fn main() {
+    // Before anything else: every new PowerShell pane may wait for this.
+    if std::env::args_os().nth(1).is_some_and(|a| a == crate::platform::UTF8_CONSOLE_ARG) {
+        std::process::exit(i32::from(!crate::platform::set_utf8_console()));
+    }
     crate::startup_trace::mark("cli.entry");
     if let Err(e) = run_main() {
         // Print a user-friendly error message instead of Rust's Debug format
