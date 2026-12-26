@@ -93,6 +93,10 @@ path = "tests/program_status.rs"
 name = "query_detector"
 path = "tests/query_detector.rs"
 
+[[test]]
+name = "shorter_screen_keeps_history"
+path = "tests/shorter_screen_keeps_history.rs"
+
 [dependencies.itoa]
 version = "1.0.18"
 
