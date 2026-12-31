@@ -527,6 +527,17 @@ pub fn write_server_marker(pid: u32) {
     );
 }
 
+/// Every way out of a server starts here, before its first registry file goes.
+///
+/// The ownership marker goes first. A server that this data dir claims and that
+/// no `.port` names is a left-over to `reap_orphaned_servers`, and a closing
+/// server lives on for a tenth of a second or more after its `.port` is gone.
+/// Any psmux command in that time ended it with exit code 1.
+pub fn begin_close(port_file_base: &str) -> crate::platform::SessionClosing {
+    let _ = std::fs::remove_file(crate::paths::server_marker_file(std::process::id()));
+    crate::platform::SessionClosing::announce(port_file_base)
+}
+
 /// tenax #2804: off Windows the marker can never be honoured — the only
 /// consumers (`read_owned_server_pids` feeding `select_orphan_pids` /
 /// `terminate_server_pid`) are stubbed no-ops, and with no
@@ -1006,6 +1017,57 @@ fn select_orphan_pids(
     }
     out
 }
+
+/// Of the left-over servers this command sees, those an earlier command already
+/// saw at least `ORPHAN_REAP_MIN_AGE` ago. The others get a note with the time.
+///
+/// A server started by an older psmux keeps its marker while it closes, so at
+/// first sight it looks the same as one that hangs. A close takes 5 s at most
+/// (KILL_SERVER_HOLD), and no command waits for it here. A healthy server that
+/// lost its files writes them again within 5 s, which drops the note.
+fn seen_long_ago(
+    psmux_dir: &Path,
+    orphans: &[u32],
+    owned_pids: &std::collections::HashMap<u32, Option<u64>>,
+    now_ft: u64,
+) -> Vec<u32> {
+    let servers = psmux_dir.join("servers");
+    let grace_ticks = (ORPHAN_REAP_MIN_AGE.as_nanos() / 100) as u64;
+    let mut seen_before = std::collections::HashMap::new();
+    for entry in std::fs::read_dir(&servers).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().map_or(true, |e| e != LEFT_OVER_NOTE) { continue; }
+        let pid = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u32>().ok());
+        match pid {
+            Some(pid) if orphans.contains(&pid) => {
+                seen_before.insert(pid, std::fs::read_to_string(&path).unwrap_or_default());
+            }
+            _ => { let _ = std::fs::remove_file(&path); }
+        }
+    }
+    let mut out = Vec::new();
+    for &pid in orphans {
+        let creation = owned_pids.get(&pid).copied().flatten().unwrap_or(0);
+        let head = format!("seen {creation} ");
+        let first = seen_before.get(&pid)
+            .and_then(|note| note.strip_prefix(&head))
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .filter(|&t| t <= now_ft);
+        match first {
+            Some(t) if now_ft - t >= grace_ticks => out.push(pid),
+            Some(_) => {}
+            None => {
+                let note = servers.join(format!("{pid}.{LEFT_OVER_NOTE}"));
+                let _ = std::fs::write(note, format!("{head}{now_ft}"));
+            }
+        }
+    }
+    out
+}
+
+/// Extension of the note `servers/<pid>.left`. Its text starts with a word, so
+/// an older psmux does not read it as a marker.
+const LEFT_OVER_NOTE: &str = "left";
 
 /// Read the set of ports referenced by `.port` files and the set of PIDs
 /// recorded in `.pid` files whose sibling `.port` still exists. A `.pid` without
@@ -1719,7 +1781,7 @@ fn reap_orphaned_servers_in(psmux_dir: &Path) {
     let owned_pids = read_owned_server_pids(psmux_dir);
     let orphans = select_orphan_pids(
         &candidates, &tracked_ports, &tracked_pids, &owned_pids, self_pid, age_cutoff_ft);
-    for pid in orphans {
+    for pid in seen_long_ago(psmux_dir, &orphans, &owned_pids, now_ft) {
         if crate::debug_log::session_log_enabled() {
             crate::debug_log::session_log("reaper", &format!(
                 "terminating orphaned psmux server pid {} (this data dir claims it, no registry entry references it)", pid));
@@ -3595,6 +3657,10 @@ mod tests_issue250_root_cause;
 #[cfg(test)]
 #[path = "../tests-rs/test_session_id_alloc_race.rs"]
 mod tests_session_id_alloc_race;
+
+#[cfg(test)]
+#[path = "../tests-rs/test_left_over_note.rs"]
+mod tests_left_over_note;
 
 #[cfg(test)]
 #[path = "../tests-rs/test_issue448_orphan_reaper.rs"]

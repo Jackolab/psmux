@@ -65,8 +65,11 @@ try {
     if ($hung.WaitForExit(3000)) { Write-Pass "a hung server is ended by a command 10 s later" }
     else { Write-Fail "a hung server stays"; $hung.Kill() }
     if ($hung.HasExited) {
+        $id = $hung.Id
+        # An open handle keeps the ended process, and with it its marker.
+        $hung.Dispose(); [GC]::Collect(); [GC]::WaitForPendingFinalizers()
         & $BESIDE -L exitcmd_beside list-sessions 2>&1 | Out-Null
-        $rest = @(Get-ChildItem "$Data\servers" -Filter "$($hung.Id)*" -EA SilentlyContinue)
+        $rest = @(Get-ChildItem "$Data\servers" | Where-Object { $_.Name -match "^$id(\.|$)" })
         if ($rest.Count) { Write-Fail "files of the ended server stay: $($rest.Name -join ', ')" } else { Write-Pass "its marker and its note are gone" }
     }
 } finally {

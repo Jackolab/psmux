@@ -441,13 +441,12 @@ pub(crate) fn become_forward_host(
     session_guard: Option<crate::platform::SessionMutex>,
 ) -> ! {
     let base = app.port_file_base();
-    let closing = crate::platform::SessionClosing::announce(&base);
+    // No longer a server this data dir lists, so not one the orphan reaper
+    // may claim either: without its marker the reaper leaves it alone.
+    let closing = crate::session::begin_close(&base);
     crate::session::remove_session_registry_files(std::path::Path::new(
         &crate::paths::port_file(&base),
     ));
-    // No longer a server this data dir lists, so not one the orphan reaper
-    // may claim either: without its marker the reaper leaves it alone.
-    let _ = std::fs::remove_file(crate::paths::server_marker_file(std::process::id()));
     if !app.control_clients.is_empty() {
         crate::control::emit_notification(
             app,
