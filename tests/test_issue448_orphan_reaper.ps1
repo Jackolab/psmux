@@ -9,12 +9,9 @@
 #      alongside `<base>.port`, giving each entry a stable process anchor.
 #
 # NOTE ON METHOD: a live psmux server self-heals its own registry files every ~5s
-# (periodic ensure_session_registry_files). Deleting a server's registry files
-# therefore creates only a TRANSIENT orphan. That is exactly the window in which
-# the real reaper catches spawn-race duplicate LOSERS, so every orphan-then-reap
-# step below acts immediately (sub-second) to stay inside that window, mirroring
-# how a real `psmux` invocation reaps whatever is orphaned at that instant.
+# (periodic ensure_session_registry_files), so the orphan here is a hung server.
 
+. "$PSScriptRoot\hang_server.ps1"
 $ErrorActionPreference = "Continue"
 $PSMUX = (Get-Command psmux -EA Stop).Source
 $psmuxDir = "$env:USERPROFILE\.psmux"
@@ -85,33 +82,22 @@ $orphanPid  = (Get-Content "$psmuxDir\reap_orphan.pid" -Raw).Trim()
 $orphanPort = (Get-Content "$psmuxDir\reap_orphan.port" -Raw).Trim()
 Write-Host "    orphan server PID=$orphanPid port=$orphanPort; aging past 10s grace..." -ForegroundColor DarkGray
 Start-Sleep -Seconds 12
-# Orphan it: remove ALL registry files, then trigger the reaper IMMEDIATELY
-# via any psmux command. The server rewrites its own registry files every few
-# seconds (self-heal), and a server that has done so is tracked again, so the
-# reaper is RIGHT to spare it. Sweep 2026-10-07_01-38-07 failed here once in
-# about a dozen runs, never standalone: the rewrite landed between the delete
-# and the reaper. So a survivor whose registry came back is that race and is
-# orphaned again; a survivor with no registry file is a real reaper failure.
-$reaped = $false; $selfHealed = 0
-for ($attempt = 1; $attempt -le 3 -and -not $reaped; $attempt++) {
-    Remove-Item "$psmuxDir\reap_orphan.*" -Force -EA SilentlyContinue
-    if ($attempt -eq 1) {
-        if (Is-PidAlive $orphanPid) { Write-Pass "orphan process still alive after registry removal (untracked live server)" }
-        else { Write-Fail "orphan process died before reaper could run" }
-    }
-    & $PSMUX list-sessions 2>&1 | Out-Null   # runs cleanup + reaper at startup
-    Start-Sleep -Seconds 2
-    if (-not (Is-PidAlive $orphanPid)) { $reaped = $true; break }
-    if (Test-Path "$psmuxDir\reap_orphan.port") {
-        $selfHealed++
-        Write-Host "    attempt ${attempt}: the server self-healed its registry before the reaper ran; orphaning it again" -ForegroundColor DarkGray
-        continue
-    }
-    break
-}
-if ($reaped) { Write-Pass "reaper TERMINATED the orphaned server $orphanPid (self-heal races: $selfHealed)" }
+# Orphan it for good: a healthy server writes its registry files again every
+# 5 s and is then tracked, so stop its threads first. The first command that
+# sees it only notes it (it may be an older server in a normal close); a
+# command at least 10 s later ends it.
+Suspend-Server ([int](Parse-Pid $orphanPid))
+Remove-Item "$psmuxDir\reap_orphan.*" -Force -EA SilentlyContinue
+& $PSMUX list-sessions 2>&1 | Out-Null   # runs cleanup + reaper at startup
+Start-Sleep -Seconds 1
+if (Is-PidAlive $orphanPid) { Write-Pass "orphan process is left alone by the first command" }
+else { Write-Fail "orphan process was ended at first sight" }
+Start-Sleep -Seconds 11
+& $PSMUX list-sessions 2>&1 | Out-Null
+Start-Sleep -Seconds 2
+if (-not (Is-PidAlive $orphanPid)) { Write-Pass "reaper TERMINATED the orphaned server $orphanPid" }
 else {
-    Write-Fail "orphaned server $orphanPid survived the reaper with no registry file referencing it (self-heal races: $selfHealed)"
+    Write-Fail "orphaned server $orphanPid survived the reaper with no registry file referencing it"
     Stop-Process -Id ([int](Parse-Pid $orphanPid)) -Force -EA SilentlyContinue
 }
 

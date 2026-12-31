@@ -18,6 +18,7 @@
 #
 # Layers: PowerShell E2E via CLI + registry files + live process inspection.
 
+. "$PSScriptRoot\hang_server.ps1"
 $ErrorActionPreference = "Continue"
 $PSMUX = (Get-Command psmux -EA Stop).Source
 $psmuxDir = "$env:USERPROFILE\.psmux"
@@ -177,7 +178,10 @@ $pidC = New-Victim $NS[2] "vic"
 if ($pidC -gt 0) {
     Write-Info "victim pid=$pidC on -L $($NS[2]); aging past grace..."
     Start-Sleep -Seconds 12
+    Suspend-Server $pidC   # a healthy server would write its files again within 5 s
     Remove-RegistryClaim $NS[2] "vic"
+    Invoke-Probe   # the first command only notes it, one 10 s later ends it
+    Start-Sleep -Seconds 11
     Write-Info "registry claim (.port/.key) removed; server process still alive=$(Test-Alive $pidC)"
     $reaped = $false
     for ($i = 1; $i -le 4; $i++) {
@@ -204,7 +208,10 @@ Write-Host "`n[Test 5] The reach that DOES fire is namespace-blind" -ForegroundC
 $pidD = New-Victim $NS[3] "vic"
 if ($pidD -gt 0) {
     Start-Sleep -Seconds 12
+    Suspend-Server $pidD   # a healthy server would write its files again within 5 s
     Remove-RegistryClaim $NS[3] "vic"
+    & $PSMUX -L $NS[1] list-sessions 2>&1 | Out-Null   # the first command only notes it, one 10 s later ends it
+    Start-Sleep -Seconds 11
     $reaped = $false
     for ($i = 1; $i -le 4; $i++) {
         & $PSMUX -L $NS[1] list-sessions 2>&1 | Out-Null   # a DIFFERENT real namespace
@@ -229,11 +236,14 @@ Write-Host "`n[Test 6] Untracked server with no ownership marker is immune (comp
 $pidE = New-Victim $NS[2] "vicnm"
 if ($pidE -gt 0) {
     Start-Sleep -Seconds 12
+    Suspend-Server $pidE   # a healthy server would write its files again within 5 s
     Remove-RegistryClaim $NS[2] "vicnm"
     $marker = "$psmuxDir\servers\$pidE"
     $hadMarker = Test-Path $marker
     Remove-Item $marker -Force -EA SilentlyContinue
     Write-Info "marker existed=$hadMarker, now removed (simulates a pre-#514 server)"
+    Invoke-Probe
+    Start-Sleep -Seconds 11
     # Distinguish "a probe reaped it" from "it went away on its own". Removing
     # the registry claim above is exactly the state a server self exits from in
     # some paths, so a victim that is already gone BEFORE the first probe proves
